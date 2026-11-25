@@ -87,6 +87,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		List<Bonus> bonus = new ArrayList<>(); // tiles of the day, each shown from..to (ms)
 		List<Event> events = new ArrayList<>(); // the team's random events, each shown from..to (ms)
 		List<Standing> teams = new ArrayList<>();
+		Map<String, Double> lines; // another team's board only (Team.board): its done rows and columns -> points
 	}
 
 	static class Bonus extends Tile
@@ -130,6 +131,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 
 	static class Standing
 	{
+		String id; // a click on it shows that team's board (view)
 		String name;
 		double points;
 		boolean own;
@@ -244,10 +246,17 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	// (user, 2026-11-24); null for none
 	private volatile String pinned;
 	private volatile TileBox box; // the tile infobox; only touched on the client thread
+	// the team whose board the window shows after a click on it in Standings (user, 2026-11-25); null: the own team's.
+	// other: that board once fetched, with the own board's standings
+	private volatile String viewing;
+	private volatile Board other;
+	private final Map<Rectangle, String> rows = new LinkedHashMap<>(); // the Standings lines as last drawn -> team id
+	private final Team team;
 
 	@Inject
-	BoardOverlay(Client client, ConfigManager configManager, ClientUI clientUI, OkHttpClient http, TooltipManager tooltipManager, ItemManager itemManager, CabbingoConfig config, SpriteManager spriteManager, InfoBoxManager infoBoxManager, CabbingoPlugin plugin, ClientThread clientThread)
+	BoardOverlay(Client client, ConfigManager configManager, ClientUI clientUI, OkHttpClient http, TooltipManager tooltipManager, ItemManager itemManager, CabbingoConfig config, SpriteManager spriteManager, InfoBoxManager infoBoxManager, CabbingoPlugin plugin, ClientThread clientThread, Team team)
 	{
+		this.team = team;
 		this.clientThread = clientThread;
 		this.infoBoxManager = infoBoxManager;
 		this.plugin = plugin;
@@ -302,6 +311,15 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 		String rose = following(config.followActive() == CabbingoConfig.FollowProgress.TEAM) ? rose(this.board, board) : null;
 		this.board = board;
+		if (board == null)
+		{
+			viewing = null;
+			other = null;
+		}
+		else if (viewing != null)
+		{
+			fetchViewed(viewing); // its points moved too, maybe its tiles
+		}
 		if (board == null || picked >= board.tiles.size())
 		{
 			picked = -1;
@@ -329,6 +347,56 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private boolean following(boolean source)
 	{
 		return source && (config.tilePanel() || config.tileInfoBox());
+	}
+
+	// The board the window shows: the viewed team's once it is fetched, else the own
+	private Board shown()
+	{
+		Board o = other;
+		return viewing != null && o != null ? o : board;
+	}
+
+	// A click on a team in Standings: shows its board; on the own team, or the one shown, back to the own board
+	private void view(String id)
+	{
+		Board b = board;
+		boolean own = b == null || b.teams.stream().anyMatch(s -> s.own && id.equals(s.id));
+		picked = -1;
+		if (own || id.equals(viewing))
+		{
+			viewing = null;
+			other = null;
+			return;
+		}
+		viewing = id;
+		other = null;
+		fetchViewed(id);
+	}
+
+	private void fetchViewed(String id)
+	{
+		team.board(id, b ->
+		{
+			Board own = board;
+			if (!id.equals(viewing))
+			{
+				return; // another click since
+			}
+			if (b == null || own == null || b.size != own.size || b.tiles == null)
+			{
+				viewing = null; // none (a team without a Team URL, an older server): the own board stays
+				other = null;
+				return;
+			}
+			b.teams = own.teams;
+			b.bonus = Collections.emptyList();
+			b.events = Collections.emptyList();
+			if (picked >= b.tiles.size())
+			{
+				picked = -1;
+			}
+			other = b;
+		});
 	}
 
 	/** The followed tile; null for none. */
@@ -707,7 +775,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	@Override
 	public Dimension render(Graphics2D g)
 	{
-		Board b = board;
+		Board b = shown();
 		if (!isOpen())
 		{
 			return null;
@@ -787,10 +855,11 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			scaledSize = t;
 		}
 		int gx = PAD + mk * (t + GAP), gy = TOP + PAD;
+		Map<String, Double> done = b.lines != null ? b.lines : lines;
 		for (int i = 0; i < n && mk == 1; i++)
 		{
-			marker(g, PAD, gy + i * (t + GAP), t, lines.get("row:" + i), b.rowBonus);
-			marker(g, gx + i * (t + GAP), gy + n * (t + GAP), t, lines.get("col:" + i), b.columnBonus);
+			marker(g, PAD, gy + i * (t + GAP), t, done.get("row:" + i), b.rowBonus);
+			marker(g, gx + i * (t + GAP), gy + n * (t + GAP), t, done.get("col:" + i), b.columnBonus);
 		}
 		for (int i = 0; i < b.tiles.size() && i < n * n; i++)
 		{
@@ -799,6 +868,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		// details column: the team, the picked tile, the standings
 		cuts.clear();
 		heads.clear();
+		rows.clear();
 		column = details ? new Rectangle(sx, sy, SIDE, bottom - sy) : null;
 		bar = null;
 		if (details)
@@ -844,13 +914,19 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	{
 		List<Standing> teams = new ArrayList<>(b.teams);
 		teams.sort(Comparator.comparingDouble((Standing s) -> -s.points));
-		Standing own = teams.stream().filter(s -> s.own).findFirst().orElse(null);
+		String v = viewing;
+		// Points and Place: the team whose board shows
+		Standing own = teams.stream().filter(s -> b == other && v != null ? v.equals(s.id) : s.own).findFirst().orElse(null);
 		// each section folds to its header (a press on it, mousePressed)
 		int ly = header(g, "Bingo Details", "details", sx, sy, sw, ORANGE);
 		if (!collapsed.contains("details"))
 		{
 			if (own != null)
 			{
+				if (!own.own)
+				{
+					ly = line(g, "Team", own.name, sx, ly, sw);
+				}
 				ly = line(g, "Points", number(own.points), sx, ly, sw);
 				long ahead = teams.stream().filter(s -> s.points > own.points).count();
 				ly = line(g, "Place", ordinal((int) ahead + 1) + " of " + teams.size(), sx, ly, sw);
@@ -901,7 +977,12 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		for (int i = 0; i < teams.size() && !collapsed.contains("standings"); i++)
 		{
 			Standing s = teams.get(i);
-			ly = line(g, (i + 1) + ". " + s.name, number(s.points), sx, ly, sw, s.own ? YELLOW : ORANGE);
+			if (s.id != null)
+			{
+				rows.put(new Rectangle(sx, ly, sw, ROW_H), s.id);
+			}
+			// the own team in yellow, the one whose board shows (another's) in white
+			ly = line(g, (i + 1) + ". " + s.name, number(s.points), sx, ly, sw, s.own ? YELLOW : s == own ? Color.WHITE : ORANGE);
 		}
 		return ly + 4;
 	}
@@ -1493,6 +1574,13 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 		String head = column == null || !column.contains(lx, ly) ? null
 			: heads.entrySet().stream().filter(h -> h.getKey().contains(lx, ly)).map(Map.Entry::getValue).findFirst().orElse(null);
+		String row = head != null || column == null || !column.contains(lx, ly) ? null
+			: rows.entrySet().stream().filter(r -> r.getKey().contains(lx, ly)).map(Map.Entry::getValue).findFirst().orElse(null);
+		if (at == Grab.NONE && row != null)
+		{
+			view(row);
+			return e;
+		}
 		if (at == Grab.NONE && head != null)
 		{
 			if (!collapsed.remove(head))
@@ -1518,7 +1606,8 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 		if (at == Grab.NONE)
 		{
-			Board b = board;
+			Board b = shown();
+			boolean own = b == board; // a pick on another team's board follows nothing
 			List<Tile> ts = b == null ? Collections.<Tile>emptyList() : b.tiles;
 			int i = tileAt(lx, ly);
 			i = i < ts.size() ? i : -1; // an empty cell (a snakes board has fewer tiles than cells) is no tile
@@ -1528,7 +1617,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			{
 				String was = picked >= 0 && picked < ts.size() ? ts.get(picked).id : null;
 				picked = i == picked ? -1 : i;
-				if (picked >= 0 && following(config.followPicked()))
+				if (picked >= 0 && own && following(config.followPicked()))
 				{
 					follow(ts.get(picked).id, true);
 				}

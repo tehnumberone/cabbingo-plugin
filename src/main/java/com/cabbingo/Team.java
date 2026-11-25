@@ -222,6 +222,43 @@ class Team
 		});
 	}
 
+	/** Another team's board (a click on it in the window's Standings), handed to done on the client thread; null when there is none. */
+	void board(String teamId, Consumer<BoardOverlay.Board> done)
+	{
+		HttpUrl url = url();
+		if (url == null)
+		{
+			clientThread.invoke(() -> done.accept(null));
+			return;
+		}
+		Request request = new Request.Builder().url(url.newBuilder().addPathSegment("board").addPathSegment(teamId).build())
+			.cacheControl(new CacheControl.Builder().noStore().build()).build();
+		http.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				log.debug("Cabbingo: no board of team {}", teamId, e);
+				clientThread.invoke(() -> done.accept(null));
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (response)
+				{
+					BoardOverlay.Board b = response.isSuccessful() ? gson.fromJson(response.body().charStream(), BoardOverlay.Board.class) : null;
+					clientThread.invoke(() -> done.accept(b));
+				}
+				catch (RuntimeException e)
+				{
+					log.debug("Cabbingo: bad board of team {}", teamId, e);
+					clientThread.invoke(() -> done.accept(null));
+				}
+			}
+		});
+	}
+
 	synchronized void openPush()
 	{
 		long now = System.currentTimeMillis();
