@@ -7,8 +7,10 @@ import java.util.function.Consumer;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
+import net.runelite.api.Player;
 import net.runelite.client.callback.ClientThread;
 import okhttp3.CacheControl;
 import okhttp3.Call;
@@ -52,6 +54,11 @@ class Team
 	// It was every minute always, ~1.5k requests a day per logged-in player, also long after the bingo (2026-11-12).
 	private volatile long lastFetch;
 	private volatile boolean gone;
+	volatile boolean offTeamTold; // the off-team chat line was shown this login (Wants.offTeam)
+	volatile boolean nameSent; // a fetch this login sent the player's name: the server could say offTeam
+	// the Team URL and name the server last said are on the team during the bingo: no off-team check for them again
+	// (user, 2026-11-24); null for none
+	private volatile String onTeam;
 
 	@Inject
 	Team(Client client, ClientThread clientThread, CabbingoConfig config, OkHttpClient http, Gson gson)
@@ -84,6 +91,14 @@ class Team
 		Wants w = wants;
 		long now = System.currentTimeMillis();
 		return w != null && now >= w.start - HOUR && now <= w.end + HOUR;
+	}
+
+	// Whether a TempleOSRS tile will count what this player gains now: the bingo has started and the player is on the
+	// team. Not the hour before the start that playing() allows: TempleOSRS counts from the start only.
+	boolean templeCounts()
+	{
+		Wants w = wants;
+		return w != null && System.currentTimeMillis() >= w.start && !w.offTeam;
 	}
 
 	// The local player's name from an hour before the bingo to an hour after it, else null. The server checks the team and
@@ -129,6 +144,24 @@ class Team
 		}
 	}
 
+	// The fetch at login comes before the player is in the world, so without the name: once the name is there it asks
+	// again, and the off-team warning shows at login, not at the next poll minutes later (user, 2026-11-24). Each tick.
+	void sendName()
+	{
+		Player me = client.getLocalPlayer();
+		HttpUrl url = nameSent || gone || me == null || me.getName() == null ? null : url();
+		if (url == null)
+		{
+			return;
+		}
+		if ((url + "|" + name(me.getName())).equals(onTeam))
+		{
+			nameSent = true; // known to be on the team: nothing to check
+			return;
+		}
+		fetch();
+	}
+
 	void fetch()
 	{
 		HttpUrl url = url();
@@ -140,6 +173,16 @@ class Team
 		}
 		// never into RuneLite's disk cache: two clients on one computer asking at the same moment (a live line's
 		// "finished") failed to rename the same cache file, and that answer was lost (2026-11-03)
+		// the player's name: the server says when it is not on the team's list (null before the player is in the
+		// world: sendName asks again once it is there)
+		Player me = client.getLocalPlayer(); // (once: fetch runs off the client thread, the player can go at logout)
+		String rsn = me == null ? null : name(me.getName());
+		nameSent |= rsn != null;
+		String asked = rsn == null ? null : url + "|" + rsn;
+		if (rsn != null)
+		{
+			url = url.newBuilder().addQueryParameter("rsn", rsn).build();
+		}
 		Request request = new Request.Builder().url(url).cacheControl(new CacheControl.Builder().noStore().build()).build();
 		lastFetch = System.currentTimeMillis();
 		http.newCall(request).enqueue(new Callback()
@@ -157,10 +200,22 @@ class Team
 				{
 					Wants w = response.isSuccessful() ? gson.fromJson(response.body().charStream(), Wants.class) : null;
 					gone = response.code() == 404; // the team's key is gone: no more polls
+					long now = System.currentTimeMillis();
+					if (w != null && asked != null && now >= w.start && now <= w.end)
+					{
+						onTeam = w.offTeam ? null : asked;
+					}
 					clientThread.invoke(() ->
 					{
 						wants = w;
 						onWants.accept(w);
+						// nothing this account does counts: said once a login
+						if (w != null && w.offTeam && !offTeamTold)
+						{
+							offTeamTold = true;
+							client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
+								"<col=ef1020>Cabbingo: this account is not on your team's player list. Its kills, drops and XP do not count until the bingo owner adds it.</col>", null);
+						}
 					});
 				}
 			}

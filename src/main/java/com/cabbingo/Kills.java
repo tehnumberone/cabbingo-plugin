@@ -55,6 +55,12 @@ class Kills
 		{"Theatre of Blood Hard Mode", "Theatre of Blood"},
 		{"Tombs of Amascut Expert Mode", "Tombs of Amascut"},
 	};
+	// The game's kill count line, as RuneLite's chat commands read it: "Your Royal Titans kill count is: 375.", "Your
+	// completed Theatre of Blood: Hard Mode count is: 5.", "Your subdued Wintertodt count is: 9.", "Your Gauntlet
+	// completion count is: 3.", "Your Barrows chest count is: 40."
+	private static final Pattern KC_LINE = Pattern.compile("^Your (?:completion count for |subdued |completed )?(.+?) (?:(?:kill|harvest|lap|completion) )?(?:count )?is: ?[0-9,]+");
+	// Guardians of the Rift says it apart: "Amount of rifts you have closed: 12."
+	private static final Pattern RIFTS = Pattern.compile("^Amount of rifts you have closed: ?[0-9,]+");
 	// "Your completed Theatre of Blood: Hard Mode count is: 5." (RuneLite's chat commands read the same line)
 	private static final Pattern RAID_DONE = Pattern.compile("^Your completed (.+?) count is");
 
@@ -182,6 +188,7 @@ class Kills
 			return;
 		}
 		String text = e.getMessage();
+		templeKill(Text.removeTags(text));
 		Matcher done = RAID_DONE.matcher(Text.removeTags(text));
 		if (done.find())
 		{
@@ -202,6 +209,34 @@ class Kills
 		if (petTicks >= 0 && text.startsWith(COLLECTION_LOG))
 		{
 			petName = text.substring(COLLECTION_LOG.length()).replaceAll("<[^>]*>", "").trim();
+		}
+	}
+
+	/** The boss, raid or minigame a kill count line names ("Royal Titans"); null for any other message. */
+	static String kcName(String message)
+	{
+		Matcher m = KC_LINE.matcher(message);
+		return m.find() ? m.group(1) : RIFTS.matcher(message).find() ? "Guardians of the Rift" : null;
+	}
+
+	// TempleOSRS kill tiles: the server counts them from TempleOSRS, later; the board shows the kill now (user,
+	// 2026-11-20). Display only, nothing is sent. From the game's kill count line, one a kill (user, 2026-11-24): loot
+	// misses kills without any (Jad, Zuk, a destroyed Araxxor) and counts a Guardians of the Rift game per search.
+	// Not for a kill that broke a random event's rules, nor one a kill count goal already counts.
+	private void templeKill(String message)
+	{
+		String name = kcName(message);
+		Wants w = team.wants();
+		if (name == null || w == null || team.playing() == null || !team.templeCounts() || !gear.ruleLines().isEmpty())
+		{
+			return;
+		}
+		for (String id : boardOverlay.templeKillTiles(name))
+		{
+			if (w.kc == null || w.kc.stream().noneMatch(g -> id.equals(g.id)))
+			{
+				boardOverlay.templeCounted(id, 1);
+			}
 		}
 	}
 

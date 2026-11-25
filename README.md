@@ -52,16 +52,46 @@ Kill count, skilling and XP tiles count by themselves. Drop tiles wait for a cap
 | Self-hosted bingo panel | Shows the side panel to make a bingo on your own worker. |
 | Captain passcode | Your team's captain passcode on a self-hosted bingo. Shows the Review tab in the side panel. |
 | Update TempleOSRS on logout | Off by default. Asks TempleOSRS to update your XP when you log out during a bingo, for XP and kill count tiles. |
+
+### Sounds
+
+| Setting | What it does |
+|---|---|
 | Sound / Flipped tile sound | The sound for a completed tile or flipped side. |
 | Volume | Volume of the sounds. Game sounds follow your game's sound effect volume unless it is muted. |
 | Test sound / Test flipped tile sound | Plays the sound. |
+
+### Board button
+
+| Setting | What it does |
+|---|---|
 | Board button | Shows the button that opens your bingo board. |
+| Board button size | Small, Medium or Large. |
+| Board button icon | The picture on the button: a game item, or From icons folder. |
+| Icons folder picture | For From icons folder: the file name of a picture (PNG, JPG or GIF) in `.runelite/plugin-data/cabbingo/icons`, with or without its extension. Empty: the first picture there. The plugin makes the folder when it starts. |
 | Open board on right-click only | Left clicks go through the button to the game. |
+
+### Board
+
+| Setting | What it does |
+|---|---|
 | Hide tile details on outside click | A click outside a tile hides the picked tile's details. |
+| Hide row and column bonuses | With the details hidden, the board shows only its tiles. |
 | Always close board on ESC | ESC closes the board even while a game window is open. |
 | Board tile size | The size of a tile on the board. Dragging the board's edges changes it too. |
 | Board background | The colour of the board and its button. |
 | Download bingo board images | Off by default. Shows pictures the bingo owner uploaded on tiles; they can contain any imagery. Off: those tiles show their name. Items, bosses and skills always use the game's own icons. |
+
+### Tile panel and infobox
+
+| Setting | What it does |
+|---|---|
+| Tile text panel | Shows the followed tile's title, points, progress, items, description and rules. |
+| Tile infobox | Shows how much the followed tile still needs; hover it for the details. |
+| Follow picked tile | The tile text panel and infobox show the tile you picked on the board, also with the board closed. |
+| Follow tile in progress | Off, Team progress or Personal progress. The tile text panel and infobox switch to the tile in progress. Team progress: any player's, your own kills and XP at once, the rest at the next board update. Personal progress: only your own kills, XP and skilling items. |
+
+Right-click a tile on the board and pick **Pin tile** to follow that tile alone: picks and progress elsewhere leave the tile text panel and infobox on it until you pick **Unpin tile**.
 
 ## Privacy
 

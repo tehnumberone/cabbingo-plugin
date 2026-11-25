@@ -251,6 +251,15 @@ class Skilling
 			{
 				xpGained.merge(skill, gain, Integer::sum);
 			}
+			// TempleOSRS XP tiles: the server counts them from TempleOSRS, later; the board shows the XP now (user,
+			// 2026-11-20). Display only, nothing is sent; one the server's goals already count is skipped
+			for (String id : boardOverlay.templeTiles(skill + " XP", "Overall XP"))
+			{
+				if (team.templeCounts() && xpGoals.stream().noneMatch(g -> id.equals(g.id)))
+				{
+					boardOverlay.templeCounted(id, gain);
+				}
+			}
 		}
 	}
 

@@ -38,8 +38,10 @@ import javax.swing.SwingUtilities;
 import net.runelite.api.Client;
 import net.runelite.api.SpritePixels;
 import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.SpriteID;
 import net.runelite.api.widgets.Widget;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.SpriteManager;
@@ -52,9 +54,11 @@ import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPosition;
+import net.runelite.client.ui.overlay.infobox.InfoBoxManager;
 import net.runelite.client.ui.overlay.tooltip.Tooltip;
 import net.runelite.client.ui.overlay.tooltip.TooltipManager;
 import net.runelite.client.util.AsyncBufferedImage;
+import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.QuantityFormatter;
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -178,8 +182,10 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private volatile Map<String, Double> lines = Collections.emptyMap(); // done rows and columns (row:i, col:i) -> points
 	// Kills, skilling items and XP counted in the game that the server's board may not have yet (they go out in
 	// batches): side id, or side id + "\n" + item for an item's own row -> {server's count at the first, counted since,
-	// time of the last}. Shown on top of the server's count until it reaches base + counted; forgotten 5 minutes after
-	// the last (one the server refused).
+	// time of the last, 1 for a TempleOSRS tile}. Shown on top of the server's count until it reaches base + counted;
+	// forgotten 5 minutes after the last (one the server refused). A TempleOSRS tile's count is not forgotten that way:
+	// the server only has it once TempleOSRS updates the player, after a logout, often hours later.
+	// ponytail: a TempleOSRS count the server never gets (player not in the competition) stays until logout (show(null))
 	private final Map<String, double[]> counted = new HashMap<>();
 	private static final long COUNTED_FOR = 5 * 60_000;
 	private boolean open;
@@ -227,9 +233,24 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private final Map<BufferedImage, Image> shrunk = Collections.synchronizedMap(new WeakHashMap<>()); // sprites under 1x, at scaledSize
 	private int scaledSize;
 
+	private final InfoBoxManager infoBoxManager;
+	private final CabbingoPlugin plugin;
+	private final ClientThread clientThread;
+	// the followed tile (followPicked, followActive): the last picked or progressed one, shown by the tile text panel
+	// (TilePanel) and the tile infobox (user, 2026-11-20); null for none
+	private volatile String followed;
+	private volatile boolean byPick; // followed is there for the pick (followPicked), not for progress (followActive)
+	// the pinned tile's side id (the window's right-click menu): followed alone, no pick or progress moves off it
+	// (user, 2026-11-24); null for none
+	private volatile String pinned;
+	private volatile TileBox box; // the tile infobox; only touched on the client thread
+
 	@Inject
-	BoardOverlay(Client client, ConfigManager configManager, ClientUI clientUI, OkHttpClient http, TooltipManager tooltipManager, ItemManager itemManager, CabbingoConfig config, SpriteManager spriteManager)
+	BoardOverlay(Client client, ConfigManager configManager, ClientUI clientUI, OkHttpClient http, TooltipManager tooltipManager, ItemManager itemManager, CabbingoConfig config, SpriteManager spriteManager, InfoBoxManager infoBoxManager, CabbingoPlugin plugin, ClientThread clientThread)
 	{
+		this.clientThread = clientThread;
+		this.infoBoxManager = infoBoxManager;
+		this.plugin = plugin;
 		this.spriteManager = spriteManager;
 		this.config = config;
 		this.itemManager = itemManager;
@@ -275,15 +296,206 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			counted.entrySet().removeIf(e ->
 			{
 				double[] c = e.getValue();
-				boolean keep = board != null && now - c[2] < COUNTED_FOR;
+				boolean keep = board != null && fresh(c, now);
 				return !(keep && apply(board, e.getKey(), c));
 			});
 		}
+		String rose = following(config.followActive() == CabbingoConfig.FollowProgress.TEAM) ? rose(this.board, board) : null;
 		this.board = board;
 		if (board == null || picked >= board.tiles.size())
 		{
 			picked = -1;
 		}
+		if (rose != null)
+		{
+			follow(rose); // a drop the server counted: the tile in progress
+		}
+		else if (followed != null && tile(followed) == null)
+		{
+			if (followed.equals(pinned))
+			{
+				pinned = tile(otherSide(followed)) == null ? null : otherSide(followed); // the pin moves to the other side
+			}
+			// its side is gone (flipped, or the flip taken back): the tile's other side, picked or in progress alike
+			follow(otherSide(followed), byPick);
+		}
+		else
+		{
+			syncBox(); // a new picture or none
+		}
+	}
+
+	// a source of the followed tile is on, and the text panel or the infobox shows it (both off: nothing is followed)
+	private boolean following(boolean source)
+	{
+		return source && (config.tilePanel() || config.tileInfoBox());
+	}
+
+	/** The followed tile; null for none. */
+	Tile followedTile()
+	{
+		return tile(followed);
+	}
+
+	/** Follows side id's tile in the text panel and infobox; null (or a side the board lacks) stops following. */
+	void follow(String id)
+	{
+		follow(id, false);
+	}
+
+	private void follow(String id, boolean pick)
+	{
+		String p = pinned;
+		if (p != null && !p.equals(id))
+		{
+			return; // a pinned tile is the only one followed
+		}
+		followed = tile(id) == null ? null : id;
+		byPick = pick && followed != null;
+		syncBox();
+	}
+
+	/** Pins side id's tile: the panel and infobox follow it alone until unpinned. Null unpins (the tile stays followed). */
+	void pin(String id)
+	{
+		pinned = null;
+		if (id != null)
+		{
+			follow(id, false);
+			pinned = followed;
+		}
+	}
+
+	String pinned()
+	{
+		return pinned;
+	}
+
+	/** The side id of the grid tile at this canvas point while the window is open; null for none. */
+	String tileIdAt(int px, int py)
+	{
+		Board b = board;
+		if (!isOpen() || b == null || grabAt(new java.awt.Point(px, py)) != Grab.NONE)
+		{
+			return null;
+		}
+		int i = tileAt(px - x, py - y);
+		return i >= 0 && i < b.tiles.size() ? b.tiles.get(i).id : null;
+	}
+
+	/** A follow source turned off: stops following when the followed tile came from it (pick: followPicked). */
+	void unfollow(boolean pick)
+	{
+		if (followed != null && byPick == pick)
+		{
+			follow(null);
+		}
+	}
+
+	// A side id's other side: "X" and "X:flip"
+	static String otherSide(String id)
+	{
+		return id.endsWith(":flip") ? id.substring(0, id.length() - ":flip".length()) : id + ":flip";
+	}
+
+	// The first tile (or bonus tile) whose count, or an item's count, went up from one board to the next; null for none
+	static String rose(Board old, Board now)
+	{
+		if (old == null || now == null)
+		{
+			return null;
+		}
+		List<Tile> all = new ArrayList<>(now.tiles);
+		all.addAll(now.bonus);
+		for (Tile t : all)
+		{
+			Tile before = t.id == null ? null : first(old, t.id);
+			if (before == null)
+			{
+				continue;
+			}
+			if (t.have > before.have)
+			{
+				return t.id;
+			}
+			for (Wanted w : t.items == null ? Collections.<Wanted>emptyList() : t.items)
+			{
+				for (Wanted b : before.items == null ? Collections.<Wanted>emptyList() : before.items)
+				{
+					if (w.name != null && w.name.equalsIgnoreCase(b.name) && w.have > b.have)
+					{
+						return t.id;
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	private static Tile first(Board b, String id)
+	{
+		List<Tile> t = tiles(b, id);
+		return t.isEmpty() ? null : t.get(0);
+	}
+
+	/** The current board's tile showing side id; null when there is none. */
+	Tile tile(String id)
+	{
+		Board b = board;
+		return b == null || id == null ? null : first(b, id);
+	}
+
+	/** Shows the followed tile in the infobox while the infobox is on, else removes it. */
+	void syncBox()
+	{
+		// on the client thread: clicks come on the AWT thread and board updates on OkHttp's, and game sprites need the client's
+		clientThread.invoke(() -> showBox(config.tileInfoBox() ? followed : null));
+	}
+
+	private void showBox(String id)
+	{
+		Tile t = tile(id);
+		if (box != null && t != null && box.id.equals(id))
+		{
+			// the same tile: its picture may have come since (a downloaded picture, a sprite the game had not got yet)
+			BufferedImage img = boxImage(t);
+			if (img != box.getImage())
+			{
+				box.setImage(img);
+				infoBoxManager.updateInfoBoxImage(box);
+			}
+			return;
+		}
+		if (box != null)
+		{
+			infoBoxManager.removeInfoBox(box);
+			box = null;
+		}
+		if (t != null)
+		{
+			box = new TileBox(boxImage(t), plugin, id, this);
+			infoBoxManager.addInfoBox(box);
+		}
+	}
+
+	// The tile's picture for its infobox: the item, boss or skill sprite, an uploaded picture (downloadImages), else a cabbage
+	private BufferedImage boxImage(Tile t)
+	{
+		Matcher item = t.img == null ? null : ITEM.matcher(t.img);
+		if (item != null && item.matches())
+		{
+			return itemManager.getImage(Integer.parseInt(item.group(1)));
+		}
+		HiscoreSkill hs = hiscore(t.img);
+		BufferedImage sprite = hs == null ? null : sprite(hs.getSpriteId());
+		String link = sprite == null && config.downloadImages() ? link(t.img) : null;
+		BufferedImage full = link == null ? null : images.get(link);
+		if (full != null)
+		{
+			int w = full.getWidth(), h = full.getHeight(), most = Math.max(w, h);
+			sprite = most <= 32 ? full : ImageUtil.resizeImage(full, Math.max(1, w * 32 / most), Math.max(1, h * 32 / most));
+		}
+		return sprite != null ? sprite : itemManager.getImage(ItemID.CABBAGE);
 	}
 
 	boolean hasBoard()
@@ -300,19 +512,99 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		return out;
 	}
 
+	/**
+	 * The open TempleOSRS tiles that count one of these ("Cooking XP", "Zulrah kills"; names compared as key() does), by
+	 * side id: the server counts them from TempleOSRS, later, so the board shows them now (Skilling, Kills).
+	 */
+	List<String> templeTiles(String... counts)
+	{
+		Board b = board;
+		List<String> out = new ArrayList<>();
+		if (b == null)
+		{
+			return out;
+		}
+		List<Tile> all = new ArrayList<>(b.tiles);
+		all.addAll(b.bonus);
+		for (Tile t : all)
+		{
+			for (String c : counts)
+			{
+				if (!t.done && t.id != null && t.counts != null && key(t.counts).equals(key(c)) && !out.contains(t.id))
+				{
+					out.add(t.id);
+				}
+			}
+		}
+		return out;
+	}
+
+	/** The open TempleOSRS kill tiles of the boss a kill count line names ("Royal Titans" for "The Royal Titans kills"). */
+	List<String> templeKillTiles(String name)
+	{
+		Board b = board;
+		List<String> out = new ArrayList<>();
+		if (b == null)
+		{
+			return out;
+		}
+		List<Tile> all = new ArrayList<>(b.tiles);
+		all.addAll(b.bonus);
+		String want = bossKey(name);
+		for (Tile t : all)
+		{
+			if (!t.done && t.id != null && t.counts != null && t.counts.endsWith(" kills") && !out.contains(t.id)
+				&& bossKey(t.counts.substring(0, t.counts.length() - " kills".length())).equals(want))
+			{
+				out.add(t.id);
+			}
+		}
+		return out;
+	}
+
+	// A boss name as the game's kill count line and TempleOSRS both give it: letters only, no "the" in front, no plural
+	// s ("Barrows chest" / "Barrows Chests"), a raid's harder mode in TempleOSRS's words ("Theatre of Blood: Hard Mode" /
+	// "Theatre of Blood Challenge Mode", "Tombs of Amascut: Expert Mode" / "Tombs of Amascut Expert")
+	static String bossKey(String name)
+	{
+		String k = KillRules.letters(name.trim().replaceFirst("(?i)^the ", "")).replaceFirst("hardmode$", "challengemode").replaceFirst("expertmode$", "expert");
+		return k.endsWith("s") ? k.substring(0, k.length() - 1) : k;
+	}
+
 	/** A kill or XP that counts for a side: shown on its tile now, before the server has it. */
 	void counted(String id, double amount)
 	{
 		counted(id, amount, null);
 	}
 
+	/** A kill or XP a TempleOSRS side counts: shown until the server has it from TempleOSRS, however long that takes. */
+	void templeCounted(String id, double amount)
+	{
+		counted(id, amount, null, true);
+	}
+
 	/** An item that counts for a side: on its tile and on the item's own row (item null: the tile only). */
 	void counted(String id, double amount, String item)
+	{
+		counted(id, amount, item, false);
+	}
+
+	// Whether a counted entry still shows: a TempleOSRS one always, any other for 5 minutes after its last count
+	static boolean fresh(double[] c, long now)
+	{
+		return c[3] > 0 || now - c[2] < COUNTED_FOR;
+	}
+
+	private void counted(String id, double amount, String item, boolean temple)
 	{
 		Board b = board;
 		if (b == null || tiles(b, id).isEmpty())
 		{
 			return;
+		}
+		if (following(config.followActive() != CabbingoConfig.FollowProgress.OFF) && !id.equals(followed))
+		{
+			follow(id);
 		}
 		synchronized (counted)
 		{
@@ -323,9 +615,10 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 				{
 					continue;
 				}
-				double[] c = counted.computeIfAbsent(key, k -> new double[]{have, 0, 0});
+				double[] c = counted.computeIfAbsent(key, k -> new double[]{have, 0, 0, 0});
 				c[1] += amount;
 				c[2] = System.currentTimeMillis();
+				c[3] = temple ? 1 : c[3];
 				apply(b, key, c);
 			}
 		}
@@ -827,7 +1120,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	}
 
 	// The sprite cut to its visible pixels: the game's border sprites carry clear space around the line
-	private BufferedImage trim(BufferedImage img)
+	BufferedImage trim(BufferedImage img)
 	{
 		if (img == null)
 		{
@@ -1115,7 +1408,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		return i + end;
 	}
 
-	private static String count(double v)
+	static String count(double v)
 	{
 		return QuantityFormatter.quantityToStackSize((long) v);
 	}
@@ -1225,12 +1518,24 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 		if (at == Grab.NONE)
 		{
+			Board b = board;
+			List<Tile> ts = b == null ? Collections.<Tile>emptyList() : b.tiles;
 			int i = tileAt(lx, ly);
+			i = i < ts.size() ? i : -1; // an empty cell (a snakes board has fewer tiles than cells) is no tile
 			// a second click on it puts it back; a click outside a tile does too, unless turned off in the config. Never a
 			// click in the details column: folding its sections or scrolling keeps the tile (heads is refilled each frame)
 			if (i >= 0 || config.unpickOutside() && (column == null || !column.contains(lx, ly)))
 			{
+				String was = picked >= 0 && picked < ts.size() ? ts.get(picked).id : null;
 				picked = i == picked ? -1 : i;
+				if (picked >= 0 && following(config.followPicked()))
+				{
+					follow(ts.get(picked).id, true);
+				}
+				else if (picked < 0 && byPick && was != null && was.equals(followed))
+				{
+					follow(null);
+				}
 			}
 			return e;
 		}

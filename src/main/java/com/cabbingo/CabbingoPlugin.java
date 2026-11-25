@@ -3,11 +3,22 @@ package com.cabbingo;
 import com.google.gson.JsonObject;
 import com.google.inject.Injector;
 import com.google.inject.Provides;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.Iterator;
 import java.util.Set;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import javax.swing.SwingUtilities;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
@@ -20,6 +31,8 @@ import net.runelite.api.WorldType;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.PostMenuSort;
+import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.widgets.WidgetUtil;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.EventBus;
@@ -35,6 +48,8 @@ import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.JagexColors;
 import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.ColorUtil;
+import net.runelite.client.util.Filepath;
+import net.runelite.client.util.ImageUtil;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.HttpUrl;
@@ -53,12 +68,16 @@ import okhttp3.Response;
 @Slf4j
 @PluginDescriptor(
 	name = "Cabbingo",
+	internalName = "cabbingo", // the Plugin Hub's name: plugin-data/cabbingo is the plugin's own folder
 	description = "Sends your bingo drops, kills and pets to your Cabbingo team",
 	tags = {"bingo", "clan", "loot", "discord"}
 )
 public class CabbingoPlugin extends Plugin
 {
 	private static final Set<String> SOUND_KEYS = Set.of("sound", "flipSound", "volume", "test", "testFlip");
+	private static final Set<String> FOLLOW_KEYS = Set.of("followPicked", "followActive", "tilePanel", "tileInfoBox");
+	private static final Pattern ICON_FILE = Pattern.compile("(?i).+[.](png|jpe?g|gif)$");
+	private static final long MAX_ICON_PIXELS = 2048 * 2048; // 16 MB in memory at most, before it is made 64 px
 	// worlds whose XP is not on the normal hiscores: no TempleOSRS update from them
 	private static final Set<WorldType> OFF_HISCORES = EnumSet.of(WorldType.SEASONAL, WorldType.DEADMAN, WorldType.BETA_WORLD,
 		WorldType.TOURNAMENT_WORLD, WorldType.NOSAVE_MODE, WorldType.FRESH_START_WORLD, WorldType.QUEST_SPEEDRUNNING);
@@ -81,6 +100,8 @@ public class CabbingoPlugin extends Plugin
 	// the board window and its button (2026-11-12)
 	@Inject private BoardOverlay boardOverlay;
 	@Inject private BoardButton boardButton;
+	@Inject private TilePanel tilePanel;
+	@Inject private ScheduledExecutorService executor;
 	// the self-hosted bingo's side panel (SelfPanel, 2026-11-14)
 	@Inject private Injector injector;
 	@Inject private ClientToolbar clientToolbar;
@@ -101,10 +122,12 @@ public class CabbingoPlugin extends Plugin
 		eventBus.register(skilling);
 		overlayManager.add(boardOverlay);
 		overlayManager.add(boardButton);
+		overlayManager.add(tilePanel);
 		mouseManager.registerMouseListener(boardOverlay);
 		mouseManager.registerMouseWheelListener(boardOverlay);
 		mouseManager.registerMouseListener(boardButton.mouse);
 		keyManager.registerKeyListener(boardOverlay);
+		executor.execute(this::loadIcon); // (makes the icons folder too)
 		team.fetch();
 		SwingUtilities.invokeLater(() ->
 		{
@@ -112,6 +135,65 @@ public class CabbingoPlugin extends Plugin
 			selfButton = NavigationButton.builder().tooltip("Cabbingo bingo").icon(SelfPanel.icon()).priority(8).panel(selfPanel).build();
 			sidebar();
 		});
+	}
+
+	// The player's own button picture from plugin-data/cabbingo/icons (made here, so it is there to put pictures in): the
+	// file named in the config, else the first picture by name. Read off the client thread; none: the button's item.
+	private void loadIcon()
+	{
+		BufferedImage img = null;
+		try
+		{
+			Filepath dir = getPluginDirectory().joinSegment("icons");
+			dir.createDirectories();
+			if (config.buttonIcon() == ButtonIcon.FOLDER)
+			{
+				String want = config.buttonIconFile().trim();
+				Filepath file;
+				try (Stream<Filepath> all = dir.walk(1))
+				{
+					file = all.filter(f -> f.isFile() && ICON_FILE.matcher(f.getFileName()).matches()
+							&& (want.isEmpty() || f.getFileName().equalsIgnoreCase(want)
+								|| f.getFileName().replaceFirst("[.][^.]*$", "").equalsIgnoreCase(want))) // "image" finds image.png
+						.min(Comparator.comparing(Filepath::getFileName)).orElse(null);
+				}
+				if (file != null && file.size() <= 2_000_000)
+				{
+					try (InputStream in = file.openInputStream(); ImageInputStream iis = ImageIO.createImageInputStream(in))
+					{
+						Iterator<ImageReader> readers = iis == null ? Collections.emptyIterator() : ImageIO.getImageReaders(iis);
+						ImageReader reader = readers.hasNext() ? readers.next() : null;
+						if (reader != null)
+						{
+							try
+							{
+								reader.setInput(iis, true, true);
+								// the size from the header first: a small file can still be a huge picture in memory
+								if ((long) reader.getWidth(0) * reader.getHeight(0) <= MAX_ICON_PIXELS)
+								{
+									img = reader.read(0);
+								}
+							}
+							finally
+							{
+								reader.dispose();
+							}
+						}
+					}
+				}
+			}
+		}
+		catch (IOException | RuntimeException ex)
+		{
+			log.debug("Cabbingo: button icon not read", ex);
+		}
+		// at most 64 px: Java holds a picture at full size in memory (AGENTS.md)
+		if (img != null && Math.max(img.getWidth(), img.getHeight()) > 64)
+		{
+			int most = Math.max(img.getWidth(), img.getHeight());
+			img = ImageUtil.resizeImage(img, Math.max(1, img.getWidth() * 64 / most), Math.max(1, img.getHeight() * 64 / most));
+		}
+		boardButton.own = img;
 	}
 
 	// The side panel: for an owner who turned it on, or a captain with a passcode (on Swing's thread)
@@ -158,6 +240,7 @@ public class CabbingoPlugin extends Plugin
 		eventBus.unregister(skilling);
 		overlayManager.remove(boardOverlay);
 		overlayManager.remove(boardButton);
+		overlayManager.remove(tilePanel);
 		mouseManager.unregisterMouseListener(boardOverlay);
 		mouseManager.unregisterMouseWheelListener(boardOverlay);
 		mouseManager.unregisterMouseListener(boardButton.mouse);
@@ -209,6 +292,27 @@ public class CabbingoPlugin extends Plugin
 		{
 			SwingUtilities.invokeLater(this::sidebar);
 		}
+		else if (e.getKey().startsWith("buttonIcon"))
+		{
+			executor.execute(this::loadIcon);
+		}
+		else if (FOLLOW_KEYS.contains(e.getKey()))
+		{
+			// both displays off: nothing followed; a source off: the tile it gave goes; else the infobox shown or removed
+			boolean sourceOff = ("false".equals(e.getNewValue()) || "OFF".equals(e.getNewValue())) && e.getKey().startsWith("follow");
+			if (!config.tilePanel() && !config.tileInfoBox())
+			{
+				boardOverlay.follow(null);
+			}
+			else if (sourceOff)
+			{
+				boardOverlay.unfollow("followPicked".equals(e.getKey()));
+			}
+			else
+			{
+				boardOverlay.syncBox();
+			}
+		}
 		else if ("boardTile".equals(e.getKey()))
 		{
 			boardOverlay.tileSize(config.boardTile());
@@ -237,9 +341,18 @@ public class CabbingoPlugin extends Plugin
 		if (boardOverlay.covers(mouse.getX(), mouse.getY()))
 		{
 			menuEntry(boardOverlay.details() ? "Hide details" : "Show details", boardOverlay::toggleDetails);
+			// a tile under the mouse: pin it, so the tile text panel and infobox follow it alone (user, 2026-11-24)
+			String id = boardOverlay.tileIdAt(mouse.getX(), mouse.getY());
+			if (id != null && (config.tilePanel() || config.tileInfoBox()))
+			{
+				boolean on = id.equals(boardOverlay.pinned());
+				menuEntry(on ? "Unpin tile" : "Pin tile", () -> boardOverlay.pin(on ? null : id));
+			}
 			return;
 		}
-		boardButton.covered = Arrays.stream(entries).anyMatch(m -> m.getWidget() != null);
+		// split private chat lines are no window: their Reply / Add ignore entries leave the button its menu
+		boardButton.covered = Arrays.stream(entries).anyMatch(m -> m.getWidget() != null
+			&& WidgetUtil.componentToInterface(m.getWidget().getId()) != InterfaceID.PM_CHAT);
 		if (boardButton.hovered(mouse.getX(), mouse.getY()))
 		{
 			menuEntry(boardOverlay.isOpen() ? "Close" : "Open", boardOverlay::toggle);
@@ -264,6 +377,11 @@ public class CabbingoPlugin extends Plugin
 		{
 			team.fetch();
 		}
+		else if (e.getGameState() == GameState.LOGGING_IN)
+		{
+			team.offTeamTold = false; // (not at LOGGED_IN: that comes after every loading screen too)
+			team.nameSent = false;
+		}
 		else if (e.getGameState() == GameState.LOGIN_SCREEN || e.getGameState() == GameState.HOPPING)
 		{
 			team.closePush();
@@ -286,6 +404,7 @@ public class CabbingoPlugin extends Plugin
 		{
 			team.openPush();
 		}
+		team.sendName();
 		kills.tick();
 		String player = team.playing();
 		gear.watch(player);

@@ -2,6 +2,7 @@ package com.cabbingo;
 
 import com.google.gson.Gson;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import net.runelite.client.hiscore.HiscoreSkill;
@@ -35,6 +36,41 @@ public class BoardOverlayTest
 		assertEquals("No hats", w.board.events.get(0).text);
 		assertEquals("5h 12m", BoardOverlay.left((5 * 60 + 12) * 60_000L + 59_000));
 		assertEquals("3m", BoardOverlay.left(3 * 60_000L));
+	}
+
+	// a kill shown on the board before the server has it: 5 minutes, or until TempleOSRS has it for a TempleOSRS tile
+	@Test
+	public void templeCountsOutliveTheFiveMinutes()
+	{
+		long hour = 3_600_000;
+		assertTrue(BoardOverlay.fresh(new double[]{0, 2, 0, 0}, 60_000));
+		assertFalse(BoardOverlay.fresh(new double[]{0, 2, 0, 0}, hour));
+		assertTrue(BoardOverlay.fresh(new double[]{0, 2, 0, 1}, 10 * hour));
+	}
+
+	// the game's kill count line names a boss as TempleOSRS does, give or take (Kills.templeKill)
+	@Test
+	public void killCountLinesFindTheirTempleTile()
+	{
+		String[][] pairs = {
+			{"Your Royal Titans kill count is: 375.", "The Royal Titans"},
+			{"Your Barrows chest count is: 40.", "Barrows Chests"},
+			{"Your Lunar Chest count is: 7.", "Lunar Chests"},
+			{"Your Gauntlet completion count is: 3.", "The Gauntlet"},
+			{"Your Corrupted Gauntlet completion count is: 3.", "The Corrupted Gauntlet"},
+			{"Your completed Theatre of Blood: Hard Mode count is: 5.", "Theatre of Blood Challenge Mode"},
+			{"Your completed Tombs of Amascut: Expert Mode count is: 5.", "Tombs of Amascut Expert"},
+			{"Your completed Chambers of Xeric count is: 12.", "Chambers of Xeric"},
+			{"Your subdued Wintertodt count is: 9.", "Wintertodt"},
+			{"Your TzTok-Jad kill count is: 1.", "TzTok-Jad"},
+			{"Amount of rifts you have closed: 12.", "Guardians of the Rift"},
+		};
+		for (String[] p : pairs)
+		{
+			assertEquals(p[0], BoardOverlay.bossKey(p[1]), BoardOverlay.bossKey(Kills.kcName(p[0])));
+		}
+		assertFalse(BoardOverlay.bossKey(Kills.kcName("Your completed Theatre of Blood count is: 5.")).equals(BoardOverlay.bossKey("Theatre of Blood Challenge Mode")));
+		assertNull(Kills.kcName("Welcome to Old School RuneScape."));
 	}
 
 	@Test
@@ -112,5 +148,61 @@ public class BoardOverlayTest
 		assertEquals(0.5, stepAt(31), 0);
 		assertEquals(0.5, stepAt(24), 0);
 		assertEquals(0.25, stepAt(16), 0); // fits the box: 12 x 8
+	}
+
+	private static BoardOverlay.Board board(double have, double item)
+	{
+		BoardOverlay.Board b = new BoardOverlay.Board();
+		BoardOverlay.Tile t = new BoardOverlay.Tile();
+		t.id = "a";
+		t.have = 0;
+		b.tiles.add(t);
+		BoardOverlay.Tile u = new BoardOverlay.Tile();
+		u.id = "b";
+		u.have = have;
+		BoardOverlay.Wanted w = new BoardOverlay.Wanted();
+		w.name = "Dragon pickaxe";
+		w.have = item;
+		u.items = java.util.List.of(w);
+		b.tiles.add(u);
+		return b;
+	}
+
+	@Test
+	public void roseFindsTheTileInProgress()
+	{
+		assertNull(BoardOverlay.rose(null, board(1, 0)));
+		assertNull(BoardOverlay.rose(board(1, 0), board(1, 0)));
+		assertEquals("b", BoardOverlay.rose(board(1, 0), board(2, 0)));
+		assertEquals("b", BoardOverlay.rose(board(1, 0), board(1, 1)));
+		assertNull(BoardOverlay.rose(board(2, 1), board(1, 0)));
+	}
+
+	@Test
+	public void otherSideOfAFlip()
+	{
+		assertEquals("a:flip", BoardOverlay.otherSide("a"));
+		assertEquals("a", BoardOverlay.otherSide("a:flip"));
+	}
+
+	@Test
+	public void buttonIconFit()
+	{
+		assertEquals(1, BoardButton.fit(28 / 22.0), 0);
+		assertEquals(2, BoardButton.fit(2.1), 0);
+		assertEquals(0.75, BoardButton.fit(0.9), 0);
+		assertEquals(0.4, BoardButton.fit(0.4), 0);
+	}
+
+	@Test
+	public void progressLineOnlyWhenItemsDoNotSayIt()
+	{
+		BoardOverlay.Tile t = board(0, 0).tiles.get(1);
+		t.need = 5;
+		assertTrue(TileBox.progress(t)); // any 5 of its items: the item has no number of its own
+		t.items.get(0).need = 5.0;
+		assertFalse(TileBox.progress(t)); // the item shows 0 / 5 itself
+		t.items = null;
+		assertTrue(TileBox.progress(t)); // an XP or kill count tile
 	}
 }

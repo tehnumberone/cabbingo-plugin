@@ -139,22 +139,73 @@ public interface CabbingoConfig extends Config
 	}
 
 	@ConfigSection(
-		name = "Board",
-		description = "You can configure the appearance and behavior of your bingo board",
+		name = "Board button",
+		description = "The button that opens your bingo board",
 		position = 5
 	)
+	String button = "button";
+
+	@ConfigSection(
+		name = "Board",
+		description = "The appearance and behavior of your bingo board",
+		position = 6
+	)
 	String board = "board";
+
+	@ConfigSection(
+		name = "Tile panel and infobox",
+		description = "A tile's details next to the game: the tile you picked or the tile in progress",
+		position = 7
+	)
+	String followed = "followed";
 
 	@ConfigItem(
 		keyName = "boardButton",
 		name = "Board button",
 		description = "Shows the button that opens your bingo board",
 		position = 6,
-		section = board
+		section = button
 	)
 	default boolean boardButton()
 	{
 		return true;
+	}
+
+	@ConfigItem(
+		keyName = "buttonSize",
+		name = "Board button size",
+		description = "The size of the button that opens your bingo board",
+		position = 7,
+		section = button
+	)
+	default ButtonSize buttonSize()
+	{
+		return ButtonSize.MEDIUM;
+	}
+
+	// "From icons folder": a picture of the player's own in .runelite/plugin-data/cabbingo/icons (buttonIconFile)
+	@ConfigItem(
+		keyName = "buttonIcon",
+		name = "Board button icon",
+		description = "The picture on the button that opens your bingo board. From icons folder: a picture you put in .runelite/plugin-data/cabbingo/icons",
+		position = 8,
+		section = button
+	)
+	default ButtonIcon buttonIcon()
+	{
+		return ButtonIcon.CABBAGE;
+	}
+
+	@ConfigItem(
+		keyName = "buttonIconFile",
+		name = "Icons folder picture",
+		description = "The picture's file name in .runelite/plugin-data/cabbingo/icons (PNG, JPG or GIF), with or without its extension. Empty: the first picture there",
+		position = 9,
+		section = button
+	)
+	default String buttonIconFile()
+	{
+		return "";
 	}
 
 	// a left click goes to the game under the button; the board opens from its right-click menu only
@@ -162,8 +213,8 @@ public interface CabbingoConfig extends Config
 		keyName = "boardRightClick",
 		name = "Open board on right-click only",
 		description = "Left clicks go through the button to the game",
-		position = 7,
-		section = board
+		position = 10,
+		section = button
 	)
 	default boolean boardRightClick()
 	{
@@ -175,7 +226,7 @@ public interface CabbingoConfig extends Config
 		keyName = "unpickOutside",
 		name = "Hide tile details on outside click",
 		description = "A click on the grid outside a tile hides the picked tile's details",
-		position = 8,
+		position = 11,
 		section = board
 	)
 	default boolean unpickOutside()
@@ -188,7 +239,7 @@ public interface CabbingoConfig extends Config
 		keyName = "hideMarkers",
 		name = "Hide row and column bonuses",
 		description = "With the details hidden, the board shows only its tiles",
-		position = 9,
+		position = 12,
 		section = board
 	)
 	default boolean hideMarkers()
@@ -202,7 +253,7 @@ public interface CabbingoConfig extends Config
 		keyName = "escapeCloses",
 		name = "Always close board on ESC",
 		description = "ESC closes the bingo board even while a game window is open",
-		position = 10,
+		position = 13,
 		section = board
 	)
 	default boolean escapeCloses()
@@ -218,7 +269,7 @@ public interface CabbingoConfig extends Config
 		keyName = "boardTile",
 		name = "Board tile size",
 		description = "The size of a tile on your bingo board; dragging the board's edges and corners changes it too",
-		position = 11,
+		position = 14,
 		section = board
 	)
 	default int boardTile()
@@ -231,7 +282,7 @@ public interface CabbingoConfig extends Config
 		keyName = "background",
 		name = "Board background",
 		description = "The colour of your bingo board and its button",
-		position = 12,
+		position = 15,
 		section = board
 	)
 	default Color background()
@@ -244,11 +295,83 @@ public interface CabbingoConfig extends Config
 		keyName = "downloadImages",
 		name = "Download bingo board images",
 		description = "Shows the pictures the bingo owner uploaded on your board's tiles. These are uploaded by the bingo owner and can contain any imagery. Off: those tiles show their name",
-		position = 13,
+		position = 16,
 		section = board,
 		warning = "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers"
 	)
 	default boolean downloadImages()
+	{
+		return false;
+	}
+
+	// Which tile the tile text panel and infobox show: the picked one and/or the one in progress, the last wins
+	@ConfigItem(
+		keyName = "followPicked",
+		name = "Follow picked tile",
+		description = "The tile text panel and infobox show the tile you picked on your board, also while the board is closed",
+		position = 19,
+		section = followed
+	)
+	default boolean followPicked()
+	{
+		return true;
+	}
+
+	// Team: the tile the team last progressed, the player's own kills and XP at once, any progress at the next board
+	// update (rose). Personal: only the player's own kills, XP and skilling items (counted) (user, 2026-11-23)
+	@ConfigItem(
+		keyName = "followActive",
+		name = "Follow tile in progress",
+		description = "The tile text panel and infobox switch to the tile in progress. Team progress: any player's. Personal progress: your own kills, XP and skilling items",
+		position = 20,
+		section = followed
+	)
+	default FollowProgress followActive()
+	{
+		return FollowProgress.OFF;
+	}
+
+	enum FollowProgress
+	{
+		OFF("Off"),
+		TEAM("Team progress"),
+		PERSONAL("Personal progress");
+
+		private final String label;
+
+		FollowProgress(String label)
+		{
+			this.label = label;
+		}
+
+		@Override
+		public String toString()
+		{
+			return label;
+		}
+	}
+
+	// the primary display; with the infobox off too, no tile is followed
+	@ConfigItem(
+		keyName = "tilePanel",
+		name = "Tile text panel",
+		description = "Shows the followed tile's title, points, progress, items, description and rules in a text panel",
+		position = 17,
+		section = followed
+	)
+	default boolean tilePanel()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "tileInfoBox",
+		name = "Tile infobox",
+		description = "Shows the followed tile's progress as an infobox; hover it for the details",
+		position = 18,
+		section = followed
+	)
+	default boolean tileInfoBox()
 	{
 		return false;
 	}
