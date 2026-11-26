@@ -34,8 +34,10 @@ public class BoardOverlayTest
 		assertEquals(1767398400000L, w.board.bonus.get(0).to);
 		assertEquals(2, w.board.bonus.get(0).need, 0);
 		assertEquals("No hats", w.board.events.get(0).text);
-		assertEquals("5h 12m", BoardOverlay.left((5 * 60 + 12) * 60_000L + 59_000));
-		assertEquals("3m", BoardOverlay.left(3 * 60_000L));
+		assertEquals("5h 12m 59s", BoardOverlay.left((5 * 60 + 12) * 60_000L + 59_999));
+		assertEquals("3m 0s", BoardOverlay.left(3 * 60_000L));
+		assertEquals("2d 1h 0m 5s", BoardOverlay.left((49 * 60) * 60_000L + 5_000));
+		assertEquals("7s", BoardOverlay.left(7_500));
 	}
 
 	// a kill shown on the board before the server has it: 5 minutes, or until TempleOSRS has it for a TempleOSRS tile

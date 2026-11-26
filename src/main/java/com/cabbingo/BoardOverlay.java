@@ -153,7 +153,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private static final Set<String> HOSTS = Set.of("www.cabbingo.com", "cabbingo.com", "cabbingo.bingoboard.workers.dev");
 
 	// the window's colours, all shades of the Background colour setting (set each frame, theme)
-	private Color fill, edgeDark, edgeLight, inset, head;
+	private Color fill, edgeDark, edgeLight, inset, head, lit, litEdge; // lit: the Standings row whose board shows
 	private static final Color SLATE = new Color(66, 72, 72);
 	private static final Color ORANGE = new Color(255, 152, 31);
 	private static final Color CREAM = new Color(255, 232, 190);
@@ -251,6 +251,8 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private volatile String viewing;
 	private volatile Board other;
 	private final Map<Rectangle, String> rows = new LinkedHashMap<>(); // the Standings lines as last drawn -> team id
+	// other teams' boards fetched since the own board's last fetch (show): shown again without asking
+	private final Map<String, Board> fetched = new ConcurrentHashMap<>();
 	private final Team team;
 
 	@Inject
@@ -311,6 +313,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 		String rose = following(config.followActive() == CabbingoConfig.FollowProgress.TEAM) ? rose(this.board, board) : null;
 		this.board = board;
+		fetched.clear(); // other teams' boards are as fresh as the own one: asked again after each of its fetches
 		if (board == null)
 		{
 			viewing = null;
@@ -318,7 +321,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 		else if (viewing != null)
 		{
-			fetchViewed(viewing); // its points moved too, maybe its tiles
+			fetchViewed(viewing);
 		}
 		if (board == null || picked >= board.tiles.size())
 		{
@@ -373,8 +376,17 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		fetchViewed(id);
 	}
 
+	// Shows team id's board: the one fetched since the own board's last fetch, else asks the server (user, 2026-11-26:
+	// another team's board is held to the own board's standard, and clicking back and forth never asks again)
 	private void fetchViewed(String id)
 	{
+		Board kept = fetched.get(id);
+		if (kept != null)
+		{
+			kept.teams = board == null ? kept.teams : board.teams;
+			other = kept;
+			return;
+		}
 		team.board(id, b ->
 		{
 			Board own = board;
@@ -388,13 +400,12 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 				other = null;
 				return;
 			}
-			b.teams = own.teams;
-			b.bonus = Collections.emptyList();
-			b.events = Collections.emptyList();
+			b.teams = own.teams; // (its tiles of the day and random events come with it: the column shows them as for the own)
 			if (picked >= b.tiles.size())
 			{
 				picked = -1;
 			}
+			fetched.put(id, b);
 			other = b;
 		});
 	}
@@ -923,17 +934,18 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		{
 			if (own != null)
 			{
-				if (!own.own)
-				{
-					ly = line(g, "Team", own.name, sx, ly, sw);
-				}
+				// always first, so the column keeps its lines when another team's board shows (user, 2026-11-26)
+				ly = line(g, "Team", own.name, sx, ly, sw, ORANGE, own.own ? YELLOW : Color.WHITE);
 				ly = line(g, "Points", number(own.points), sx, ly, sw);
 				long ahead = teams.stream().filter(s -> s.points > own.points).count();
 				ly = line(g, "Place", ordinal((int) ahead + 1) + " of " + teams.size(), sx, ly, sw);
 			}
 			if (end > 0)
 			{
-				ly = line(g, "End Date", new SimpleDateFormat("dd-MMM-yyyy", Locale.ENGLISH).format(new Date(end)), sx, ly, sw);
+				// days, hours and minutes to the end; the end date itself on hover (user, 2026-11-26)
+				long rest = end - System.currentTimeMillis();
+				cuts.put(new Rectangle(sx, ly, sw, ROW_H), (rest > 0 ? "Ends " : "Ended ") + new SimpleDateFormat("dd-MMM-yyyy HH:mm", Locale.ENGLISH).format(new Date(end)));
+				ly = line(g, "Time Remaining", rest > 0 ? left(rest) : "Ended", sx, ly, sw);
 			}
 		}
 		if (picked >= 0 && picked < b.tiles.size())
@@ -977,14 +989,38 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		for (int i = 0; i < teams.size() && !collapsed.contains("standings"); i++)
 		{
 			Standing s = teams.get(i);
-			if (s.id != null)
-			{
-				rows.put(new Rectangle(sx, ly, sw, ROW_H), s.id);
-			}
-			// the own team in yellow, the one whose board shows (another's) in white
-			ly = line(g, (i + 1) + ". " + s.name, number(s.points), sx, ly, sw, s.own ? YELLOW : s == own ? Color.WHITE : ORANGE);
+			ly = s.id == null ? line(g, (i + 1) + ". " + s.name, number(s.points), sx, ly, sw, s.own ? YELLOW : ORANGE)
+				: teamRow(g, (i + 1) + ". " + s.name, number(s.points), s.id, s.own, s == own, sx, ly, sw);
 		}
 		return ly + 4;
+	}
+
+	// A Standings row as a button (a press shows that team's board, view): the header's shade, lit for the board that
+	// shows, a ">" at its right; the own team's name in yellow, the shown other team's in white
+	private int teamRow(Graphics2D g, String label, String value, String id, boolean own, boolean shown, int sx, int sy, int sw)
+	{
+		Rectangle at = new Rectangle(sx + 3, sy + 2, sw - 6, ROW_H);
+		rows.put(at, id);
+		g.setColor(shown ? lit : head);
+		g.fillRect(at.x, at.y, at.width, at.height);
+		edge(g, at.x, at.y, at.width, at.height);
+		if (shown)
+		{
+			g.setColor(litEdge);
+			g.drawRect(at.x + 1, at.y + 1, at.width - 3, at.height - 3);
+		}
+		g.setFont(FontManager.getRunescapeFont());
+		FontMetrics m = g.getFontMetrics();
+		int vw = m.stringWidth(value), right = at.x + at.width - 8;
+		int base = at.y + (at.height + m.getAscent() - m.getDescent()) / 2; // the text's middle on the box's
+		Color arrow = shown ? Color.WHITE : CREAM;
+		text(g, cut(g, label, sw - vw - 40, at), sx + 8, base, own ? YELLOW : shown ? Color.WHITE : ORANGE);
+		text(g, value, right - 14 - vw, base, CREAM);
+		g.setColor(arrow);
+		g.setStroke(new BasicStroke(2));
+		g.drawPolyline(new int[]{right - 5, right - 1, right - 5}, new int[]{at.y + 7, at.y + 11, at.y + 15}, 3);
+		g.setStroke(new BasicStroke(1));
+		return sy + ROW_H + 3;
 	}
 
 	// A tile's progress, points, status, time left (a bonus tile's; 0: none), description and rules from ly down
@@ -1035,8 +1071,9 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	// "5h 12m", "3m"
 	static String left(long ms)
 	{
-		long m = Math.max(0, ms) / 60_000;
-		return m >= 60 ? m / 60 + "h " + m % 60 + "m" : m + "m";
+		long s = Math.max(0, ms) / 1000, m = s / 60;
+		String rest = m % 60 + "m " + s % 60 + "s";
+		return m >= 1440 ? m / 1440 + "d " + m / 60 % 24 + "h " + rest : m >= 60 ? m / 60 + "h " + rest : m > 0 ? rest : s % 60 + "s";
 	}
 
 	// Text wrapped to width, a line per newline too; bullet: a small square before it and the lines indented
@@ -1162,11 +1199,16 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 
 	private int line(Graphics2D g, String label, String value, int sx, int sy, int sw, Color labelColor)
 	{
+		return line(g, label, value, sx, sy, sw, labelColor, CREAM);
+	}
+
+	private int line(Graphics2D g, String label, String value, int sx, int sy, int sw, Color labelColor, Color valueColor)
+	{
 		g.setFont(FontManager.getRunescapeFont());
 		FontMetrics m = g.getFontMetrics();
 		int vw = m.stringWidth(value);
 		text(g, cut(g, label, sw - vw - 24, new Rectangle(sx, sy, sw, ROW_H)), sx + 8, sy + 15, labelColor);
-		text(g, value, sx + sw - 8 - vw, sy + 15, CREAM);
+		text(g, value, sx + sw - 8 - vw, sy + 15, valueColor);
 		g.setColor(new Color(0, 0, 0, 60));
 		g.drawLine(sx + 6, sy + ROW_H - 1, sx + sw - 6, sy + ROW_H - 1);
 		return sy + ROW_H;
@@ -1183,6 +1225,8 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			edgeLight = shade(c, 1.55);
 			inset = shade(c, 0.74);
 			head = shade(c, 0.93);
+			lit = shade(c, 1.15);
+			litEdge = shade(c, 2.45);
 		}
 	}
 
