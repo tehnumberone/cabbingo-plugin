@@ -511,7 +511,7 @@ class SelfPanel extends PluginPanel
 			Text name = new Text(b.name, Color.WHITE);
 			name.setFont(FontManager.getRunescapeBoldFont());
 			open.add(name);
-			open.add(new Text(b.size + " x " + b.size + " · " + (b.teams == 1 ? "1 team" : b.teams + " teams"), TAN));
+			open.add(new Text(b.size + " x " + b.size + " - " + (b.teams == 1 ? "1 team" : b.teams + " teams"), TAN));
 			open.add(new Text(day(b.start) + " – " + day(b.end), TAN));
 			open.addActionListener(e -> open(b.id));
 			card.add(open, BorderLayout.CENTER);
