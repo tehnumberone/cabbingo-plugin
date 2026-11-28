@@ -3,11 +3,17 @@ package com.cabbingo;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import java.awt.Color;
+import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.Image;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
 import javax.imageio.IIOImage;
@@ -23,6 +29,7 @@ import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.ui.DrawManager;
+import net.runelite.client.ui.FontManager;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.HttpUrl;
@@ -46,6 +53,8 @@ class Sender
 	private static final MediaType JSON = MediaType.parse("application/json");
 	private static final MediaType JPEG = MediaType.parse("image/jpeg");
 	private static final float JPEG_QUALITY = 0.85f;
+	private static final DateTimeFormatter STAMP_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'").withZone(ZoneOffset.UTC);
+	private static final Color STAMP_BOX = new Color(0, 0, 0, 153);
 
 	private final Client client;
 	private final ClientThread clientThread;
@@ -104,6 +113,9 @@ class Sender
 			}
 			drawManager.requestNextFrameListener(frame ->
 			{
+				Wants w = team.wants();
+				String title = stampTitle(w == null ? null : w.name);
+				String time = STAMP_TIME.format(Instant.now());
 				if (hide)
 				{
 					clientThread.invoke(() -> pm.setHidden(false));
@@ -114,7 +126,7 @@ class Sender
 						.addFormDataPart("payload_json", gson.toJson(payload));
 					try
 					{
-						body.addFormDataPart("file", "screenshot.jpg", RequestBody.create(JPEG, jpeg(frame)));
+						body.addFormDataPart("file", "screenshot.jpg", RequestBody.create(JPEG, jpeg(frame, title, time)));
 					}
 					catch (IOException e)
 					{
@@ -190,12 +202,48 @@ class Sender
 		});
 	}
 
+	// the bingo's title, cut at 20 characters so the stamp hides little of the game (user, 2026-11-27)
+	static String stampTitle(String title)
+	{
+		String t = title == null ? "" : title.trim();
+		return t.length() > 20 ? t.substring(0, 20).trim() : t;
+	}
+
+	// The stamp on every screenshot (picked 2026-11-27, canvas ShotStamp B): top centre, 8 px down, white Runescape bold
+	// at its own 16 px without smoothing (sharp; 20 px read soft), 1 px black shadow, on a box of black at 60%, 10 px side
+	// padding, 4 px corners. Title and time apart by the width of " - ", without the dash; only the time with no title.
+	static void stamp(Graphics2D g, int width, String title, String time)
+	{
+		g.setFont(FontManager.getRunescapeBoldFont());
+		g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
+		FontMetrics fm = g.getFontMetrics();
+		int gap = title.isEmpty() ? 0 : fm.stringWidth(title) + fm.stringWidth(" - ");
+		int w = gap + fm.stringWidth(time) + 20;
+		int h = fm.getHeight() + 6;
+		int x = (width - w) / 2;
+		int y = 8;
+		g.setColor(STAMP_BOX);
+		g.fillRoundRect(x, y, w, h, 8, 8);
+		int ty = y + 3 + fm.getAscent();
+		shadowed(g, title, x + 10, ty);
+		shadowed(g, time, x + 10 + gap, ty);
+	}
+
+	private static void shadowed(Graphics2D g, String text, int x, int y)
+	{
+		g.setColor(Color.BLACK);
+		g.drawString(text, x + 1, y + 1);
+		g.setColor(Color.WHITE);
+		g.drawString(text, x, y);
+	}
+
 	// JPEG instead of PNG: about 200 KB for a game screenshot instead of 1.5 to 2 MB.
-	private static byte[] jpeg(Image frame) throws IOException
+	private static byte[] jpeg(Image frame, String title, String time) throws IOException
 	{
 		BufferedImage rgb = new BufferedImage(frame.getWidth(null), frame.getHeight(null), BufferedImage.TYPE_INT_RGB);
 		Graphics2D g = rgb.createGraphics();
 		g.drawImage(frame, 0, 0, null);
+		stamp(g, rgb.getWidth(), title, time);
 		g.dispose();
 		ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
 		ImageWriteParam param = writer.getDefaultWriteParam();

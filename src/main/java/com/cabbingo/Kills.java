@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -22,9 +23,12 @@ import net.runelite.api.Client;
 import net.runelite.api.Item;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.ItemContainer;
+import net.runelite.api.TileItem;
 import net.runelite.api.events.ChatMessage;
+import net.runelite.api.events.ItemSpawned;
 import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.gameval.InventoryID;
+import net.runelite.api.gameval.ItemID;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.PlayerLootReceived;
 import net.runelite.client.events.ServerNpcLoot;
@@ -63,6 +67,17 @@ class Kills
 	private static final Pattern RIFTS = Pattern.compile("^Amount of rifts you have closed: ?[0-9,]+");
 	// "Your completed Theatre of Blood: Hard Mode count is: 5." (RuneLite's chat commands read the same line)
 	private static final Pattern RAID_DONE = Pattern.compile("^Your completed (.+?) count is");
+	// Pyramid Plunder's sceptre comes from a golden chest or sarcophagus straight into the backpack, with no loot event
+	// (RuneLite's Loot Tracker misses it too), and the game throws the player out of the pyramid at once (user,
+	// 2026-11-27: one did not count). It lands in the backpack outside, or on the floor there when the backpack is full:
+	// either counts within PLUNDER_TICKS of leaving, the floor one at once, so a late pick-up is no loss (user).
+	// Backpack and worn count as one (taking a worn one off is no find), and only above the most held since entering,
+	// so a sceptre dropped and picked up again is no find either. A found one has charges: the uncharged one never counts,
+	// but it is held all the same, so charging it at the mummy inside is no find.
+	private static final int PYRAMID_PLUNDER = 7749;
+	private static final int PLUNDER_TICKS = 10;
+	private static final Set<Integer> SCEPTRES = Set.of(ItemID.PHARAOHS_SCEPTRE_CHARGED, ItemID.PHARAOHS_SCEPTRE_CHARGED_INITIAL);
+	private static final Set<Integer> HELD_SCEPTRES = Set.of(ItemID.PHARAOHS_SCEPTRE, ItemID.PHARAOHS_SCEPTRE_CHARGED, ItemID.PHARAOHS_SCEPTRE_CHARGED_INITIAL);
 
 	private final Client client;
 	private final ItemManager itemManager;
@@ -83,6 +98,12 @@ class Kills
 	private int petTicks = -1;
 	private String petName;
 	private boolean petDuplicate;
+	// ticks since the player was last inside Pyramid Plunder (-1: not lately); the most sceptres held (backpack and
+	// worn) since entering it (-1: not looked at since login); the tick a sceptre was last dropped by hand
+	private int plunderTicks = -1;
+	private int sceptres = -1;
+	private int sceptreId = ItemID.PHARAOHS_SCEPTRE_CHARGED_INITIAL;
+	private int sceptreDropped = -10;
 
 	@Inject
 	Kills(Client client, ItemManager itemManager, Gson gson, Team team, Gear gear, Sender sender, KillRules killRules, BoardOverlay boardOverlay)
@@ -121,6 +142,7 @@ class Kills
 	{
 		flush();
 		killRules.forgetEaten();
+		sceptres = -1;
 	}
 
 	void reset()
@@ -131,6 +153,20 @@ class Kills
 	/** Once a tick: the batch two minutes after its first kill, or once the bingo window has closed. */
 	void tick()
 	{
+		boolean inPyramid = client.getLocalPlayer() != null && client.getLocalPlayer().getWorldLocation().getRegionID() == PYRAMID_PLUNDER;
+		if (inPyramid && plunderTicks != 0)
+		{
+			sceptres = held();
+		}
+		plunderTicks = inPyramid ? 0 : plunderTicks < 0 || plunderTicks >= PLUNDER_TICKS ? -1 : plunderTicks + 1;
+		// once a tick, not on each container change: a worn sceptre taken off changes worn and backpack one after the other
+		int now = held();
+		if (sceptres >= 0 && now > sceptres && plunderTicks >= 0)
+		{
+			loot("Pyramid Plunder", "EVENT", Collections.singletonList(new ItemStack(sceptreId, now - sceptres)));
+		}
+		// inside the window the most held only rises: dropped and picked up again is no find
+		sceptres = plunderTicks >= 0 ? Math.max(sceptres, now) : now;
 		if (kills.due(System.currentTimeMillis()) || !team.inBingo())
 		{
 			sendKills(kills.take());
@@ -165,6 +201,41 @@ class Kills
 		}
 	}
 
+	// sceptres in the backpack and worn, charged or not
+	private int held()
+	{
+		int n = 0;
+		for (int inv : new int[]{InventoryID.INV, InventoryID.WORN})
+		{
+			ItemContainer c = client.getItemContainer(inv);
+			for (Item item : c == null ? new Item[0] : c.getItems())
+			{
+				if (HELD_SCEPTRES.contains(item.getId()))
+				{
+					n += item.getQuantity();
+				}
+				if (SCEPTRES.contains(item.getId()))
+				{
+					sceptreId = item.getId();
+				}
+			}
+		}
+		return n;
+	}
+
+	@Subscribe
+	public void onItemSpawned(ItemSpawned e)
+	{
+		TileItem item = e.getItem();
+		// a sceptre dropped by hand lands a tick or two after the click: no find
+		if (plunderTicks >= 0 && SCEPTRES.contains(item.getId()) && item.getOwnership() == TileItem.OWNERSHIP_SELF
+			&& client.getTickCount() - sceptreDropped > 2)
+		{
+			sceptres = Math.max(sceptres, 0) + item.getQuantity(); // (its pick-up then counts no more)
+			loot("Pyramid Plunder", "EVENT", Collections.singletonList(new ItemStack(item.getId(), item.getQuantity())));
+		}
+	}
+
 	@Subscribe
 	public void onMenuOptionClicked(MenuOptionClicked e)
 	{
@@ -177,6 +248,10 @@ class Kills
 		if ("Drink".equals(e.getMenuOption()))
 		{
 			killRules.drank(Text.removeTags(e.getMenuTarget()));
+		}
+		if ("Drop".equals(e.getMenuOption()) && SCEPTRES.contains(e.getItemId()))
+		{
+			sceptreDropped = client.getTickCount();
 		}
 	}
 
