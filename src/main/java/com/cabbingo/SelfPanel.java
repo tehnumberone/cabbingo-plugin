@@ -430,7 +430,7 @@ class SelfPanel extends PluginPanel
 		tabs.removeAll();
 		tabs.setVisible(names.size() > 1);
 		tabs.setLayout(new GridLayout(1, names.size(), 3, 0));
-		for (String n : names)
+		for (String n : names.size() > 1 ? names : List.<String>of()) // (hidden, the layout still counts its height)
 		{
 			tabs.add(choice(n, n.equals(tab), 30, () ->
 			{
@@ -1214,6 +1214,7 @@ class SelfPanel extends PluginPanel
 		}
 		call(owned(worker() + "/self"), Listing.class, l ->
 		{
+			clearError();
 			bingos = l.bingos;
 			render();
 		});
@@ -1330,6 +1331,7 @@ class SelfPanel extends PluginPanel
 		loadNames(base);
 		call(captained(base + "/self/review"), Review.class, r ->
 		{
+			clearError();
 			if (review != null && gson.toJson(r).equals(gson.toJson(review)))
 			{
 				return;
@@ -1430,6 +1432,15 @@ class SelfPanel extends PluginPanel
 		to.putClientProperty("html.disable", null); // our own markup, so a long error wraps
 		to.setText("<html>" + message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</html>");
 		revalidate();
+	}
+
+	// what was asked again now works (a wrong code put right); "Proof added" stays
+	private void clearError()
+	{
+		if (RED.equals(status.getForeground()))
+		{
+			status.setText("");
+		}
 	}
 
 	private boolean confirm(String message, String title)
