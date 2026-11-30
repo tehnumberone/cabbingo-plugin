@@ -31,6 +31,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javax.imageio.ImageIO;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -88,12 +89,14 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		List<Event> events = new ArrayList<>(); // the team's random events, each shown from..to (ms)
 		List<Standing> teams = new ArrayList<>();
 		Map<String, Double> lines; // another team's board only (Team.board): its done rows and columns -> points
-		// snakes and ladders (snakesBoard in models/bingo.ts): no grid, tiles holds the square the team stands on (none on
-		// Start, 0, and End, squares + 1)
+		// snakes and ladders (snakesBoard in models/bingo.ts): the road in the grid's place, tiles holds the square the team
+		// stands on (none on Start, 0, and End, squares + 1)
 		boolean snakes;
 		int square;
 		int squares;
 		List<Move> moves = new ArrayList<>(); // the team's rolls, newest first
+		List<SnakesRoad.Jump> jumps = new ArrayList<>(); // the snakes and ladders; none from an older server
+		List<Tile> path = new ArrayList<>(); // every square (without a title on one without a task); none from an older server
 	}
 
 	static class Move
@@ -133,6 +136,32 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		List<String> rules;
 		List<Wanted> items; // the items it wants, each with what the team has (2026-11-15)
 		String counts; // what a count tile counts: "Vorkath kills", "Woodcutting XP"
+		List<List<Group>> options; // "this or that": each option's groups, all of which it needs (pluginOptions in models/bingo.ts); null for none
+	}
+
+	/** A part of an option: "2 of any" of its items, or a count without items ("Venenatis kills"). */
+	static class Group
+	{
+		String label;
+		double have;
+		double need;
+		List<Wanted> items = new ArrayList<>();
+
+		boolean done()
+		{
+			return have >= need;
+		}
+
+		// an item counted here before the server has it (groupObtained in models/bingo.ts)
+		void raise(String name, double n)
+		{
+			for (Wanted w : items)
+			{
+				w.have = name.equalsIgnoreCase(w.name) ? Math.max(w.have, n) : w.have;
+			}
+			double sum = items.stream().mapToDouble(w -> w.need == null ? w.have : Math.min(w.need, w.have)).sum();
+			have = Math.max(have, Math.min(need, sum));
+		}
 	}
 
 	/** An item a tile wants: what the team has of it and, when it has its own number, how many. */
@@ -150,14 +179,15 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		double points;
 		boolean own;
 		String where; // snakes and ladders, in the points' place: "Square 23", "Start", "Finished"
+		Integer pawn; // its pawn's colour (its place in the board's team list); null from an older server
 	}
 
 	private static final int TOP = 30; // the top bar: title and close
 	private static final int PAD = 8;
 	private static final int GAP = 6; // between tiles
 	private static final int SIDE = 220; // the details column
-	// snakes and ladders: the window's one column until it is scaled and the square's picture in it (which scales along); the least column
-	private static final int SNAKES = 264, SQUARE = 64, MIN_SNAKES = 200;
+	// snakes and ladders: the road's width until it is scaled, its least; the details column; the square's picture in it
+	private static final int ROAD = 480, MIN_ROAD = 180, ROAD_SIDE = 232, SQUARE = 60;
 	private static final int GRIP = 6; // how close to an edge a press scales
 	// MIN_TILE: a 10 x 10 board fits; sprites are drawn at 2x from tile 80, 1x from 46, then 0.75x and 0.5x (step())
 	private static final int MIN_TILE = 16, MAX_TILE = 96, DEFAULT_TILE = 46;
@@ -177,7 +207,10 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private static final Color YELLOW = new Color(255, 255, 0);
 	private static final Color GREEN = new Color(0, 200, 0);
 	private static final Color WAIT = new Color(255, 153, 51);
-	private static final Color LADDER = new Color(125, 219, 138), SNAKE = new Color(255, 138, 128); // as on the site
+	private static final Color UP = new Color(31, 138, 52), DOWN = new Color(194, 58, 48); // where a ladder or snake led
+	private static final Color CHIP_EDGE = new Color(14, 14, 12), CHIP_TEXT = new Color(36, 29, 16);
+	private static final Color DIM = new Color(163, 150, 121); // an option's item the team has none of
+	private static final Color SILVER = new Color(201, 209, 214), BRONZE = new Color(208, 138, 74); // 2nd and 3rd place
 	private static final Color GOLD = new Color(255, 200, 0);
 	private static final Color RED = new Color(255, 48, 48); // a random event's title: it must be followed
 
@@ -210,8 +243,9 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private static final long COUNTED_FOR = 5 * 60_000;
 	private boolean open;
 	private int x, y, tile;
-	private int snakesW, snakesH; // snakes and ladders, scaled on its own: its column's width, its window's height (0: as tall as its content)
-	private int drawn = DEFAULT_TILE; // the tile size last drawn: tile, or less when the game is too small (largestTile)
+	private int roadW; // snakes and ladders, scaled on its own: the road's width
+	private volatile SnakesRoad road; // the road as last drawn; made anew for another board or size
+	private int drawn = DEFAULT_TILE; // the tile size (or the road's width) last drawn: the saved one, or less when the game is too small (largest)
 	private boolean ownPress; // the last press was taken here: its release and click are too, no other
 	private int lastW, lastH; // the size last drawn: the details column sets the height
 	// text cut with "..." as last drawn (window coordinates) -> the whole text, for its tooltip
@@ -239,7 +273,8 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		HISCORES.put(key("Tombs of Amascut Expert"), HiscoreSkill.TOMBS_OF_AMASCUT_EXPERT);
 	}
 	private int picked = -1;
-	private Rectangle square; // the square's picture as last drawn (window coordinates), clicked as a grid tile is; null for none
+	private volatile int looked; // snakes and ladders: the square whose details show for the shown team's own, by a click; 0 for none
+	private Rectangle square; // the own square's picture as last drawn (window coordinates), clicked as a grid tile is; null for none
 	private Grab grab = Grab.NONE;
 	private java.awt.Point grabAt; // the mouse at the press
 	private Rectangle grabBounds; // the window at the press
@@ -251,7 +286,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	// tile pictures by link; a link that failed is not asked again
 	private final Map<String, BufferedImage> images = new ConcurrentHashMap<>();
 	private final Set<String> asked = ConcurrentHashMap.newKeySet();
-	private final Map<String, Image> scaled = new ConcurrentHashMap<>();
+	private final Map<String, Image> scaled = new ConcurrentHashMap<>(); // by link and box width
 	private final Map<BufferedImage, Image> shrunk = Collections.synchronizedMap(new WeakHashMap<>()); // sprites under 1x, at scaledSize
 	private int scaledSize;
 
@@ -296,8 +331,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		x = saved("boardX", 80);
 		y = saved("boardY", 60);
 		tile = Math.max(MIN_TILE, Math.min(MAX_TILE, saved("boardTile", DEFAULT_TILE)));
-		snakesW = saved("snakesW", SNAKES);
-		snakesH = saved("snakesH", 0);
+		roadW = saved("roadW", ROAD);
 		getBounds().setLocation(x, y);
 	}
 
@@ -336,7 +370,8 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		String rose = following(config.followActive() == CabbingoConfig.FollowProgress.TEAM) ? rose(this.board, board) : null;
 		if (board != null && board.snakes && this.board != null && !squareId(this.board).equals(squareId(board)))
 		{
-			picked = -1; // the team moved on: its new square is not the picked one
+			picked = -1; // the team moved on: its new square is not the picked one (a pin or follow goes with the old one, below)
+			looked = 0;
 		}
 		this.board = board;
 		fetched.clear(); // other teams' boards are as fresh as the own one: asked again after each of its fetches
@@ -391,6 +426,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		Board b = board;
 		boolean own = b == null || b.teams.stream().anyMatch(s -> s.own && id.equals(s.id));
 		picked = -1;
+		looked = 0;
 		if (own || id.equals(viewing))
 		{
 			viewing = null;
@@ -608,7 +644,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		return b.tiles.isEmpty() || b.tiles.get(0).id == null ? "" : b.tiles.get(0).id;
 	}
 
-	/** A snakes and ladders bingo: the window is one column, without a grid. */
+	/** A snakes and ladders bingo: the window shows the road, not a grid. */
 	boolean snakes()
 	{
 		Board b = board;
@@ -790,6 +826,10 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 					w.have = Math.max(w.have, w.need == null ? c[0] + c[1] : Math.min(w.need, c[0] + c[1]));
 				}
 			}
+			if (t.options != null)
+			{
+				t.options.forEach(o -> o.forEach(x -> x.raise(k[1], c[0] + c[1])));
+			}
 		}
 		return keep;
 	}
@@ -805,9 +845,15 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	}
 
 	// The window's size for a board of n by n at tile size t: the markers take one more row and column
+	// (snakes and ladders: t is the road's width)
 	private int width(int n, int t)
 	{
-		return PAD + (n + markers()) * (t + GAP) + (details() ? sideWidth() : -GAP) + PAD;
+		return PAD + boardWidth(n, t) + (details() ? GAP + sideWidth() : 0) + PAD;
+	}
+
+	private int boardWidth(int n, int t)
+	{
+		return snakes() ? t : (n + markers()) * (t + GAP) - GAP;
 	}
 
 	// 1 while the row and column markers show: always with the details column, else unless turned off in the config
@@ -819,12 +865,12 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	// the details column shows: switched by the top bar's fold or the window's right-click menu
 	boolean details()
 	{
-		return snakes() || config.showDetails();
+		return config.showDetails();
 	}
 
 	private int sideWidth()
 	{
-		return snakes() ? clamp(snakesW, MIN_SNAKES, roomWide() - 2 * PAD) : SIDE;
+		return snakes() ? ROAD_SIDE : SIDE;
 	}
 
 	void toggleDetails()
@@ -843,18 +889,16 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 		keepOut = sidePanel();
 		gameWindow = Popups.modalOpen(client);
-		// drawn at the saved size, smaller while the game is too small for it (largestTile); a bigger game grows it back
+		// drawn at the saved size, smaller while the game is too small for it (largest); a bigger game grows it back
 		int n = cells(), mk = markers(), sideW = sideWidth();
-		int t = b.snakes ? clamp(sideW * SQUARE / SNAKES, MIN_SNAKES * SQUARE / SNAKES, MAX_TILE) : Math.min(tile, largestTile(n));
+		int t = Math.min(b.snakes ? roadW : tile, largest(n));
 		drawn = t;
-		int sx = PAD + (n + mk) * (t + GAP), sy = TOP + PAD;
+		int sx = PAD + boardWidth(n, t) + GAP, sy = TOP + PAD;
 		boolean details = details();
 		// the column is as tall as the grid, at least MIN_COLUMN (or its content, if shorter); the rest scrolls
-		int gridBottom = sy + (n + mk) * (t + GAP) - GAP;
+		int gridBottom = sy + (b.snakes ? SnakesRoad.height(b.squares, t) : (n + mk) * (t + GAP) - GAP);
 		int content = details ? side(measure, b, sx, sy, sideW) : 0;
-		// (snakes and ladders: as tall as its content, up to 4/5 of the game, until it is scaled)
-		int bottom = b.snakes ? snakesH > 0 ? clamp(snakesH, MIN_COLUMN, roomTall()) - PAD : Math.min(content, roomTall() - PAD)
-			: details ? Math.max(gridBottom, Math.min(content, sy + MIN_COLUMN)) : gridBottom;
+		int bottom = details ? Math.max(gridBottom, Math.min(content, sy + MIN_COLUMN)) : gridBottom;
 		if (content > bottom)
 		{
 			content = side(measure, b, sx, sy, sideW - BAR); // it scrolls: narrower, so the scrollbar has its own room
@@ -874,9 +918,17 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		Rectangle side = keepOut;
 		if (side != null && new Rectangle(x, y, w, h).intersects(side))
 		{
-			// left of it, or right of it when the left has no room (the window is at the screen's left edge)
+			// left of it, or right of it when the left has no room (the window is at the screen's left edge), or above it when
+			// it is too wide for both (a tall, narrow client)
 			int right = side.x + side.width;
-			x = side.x - w >= 0 ? side.x - w : right + w <= client.getCanvasWidth() ? right : 0;
+			if (side.x - w >= 0 || right + w <= client.getCanvasWidth())
+			{
+				x = side.x - w >= 0 ? side.x - w : right;
+			}
+			else
+			{
+				y = Math.max(0, side.y - h);
+			}
 			getBounds().setLocation(x, y);
 		}
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -895,10 +947,8 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			edge(g, 0, 0, w, h);
 		}
 		g.setFont(FontManager.getRunescapeBoldFont());
-		// (snakes and ladders: centred in the room the one button leaves)
-		int room = b.snakes ? w - 28 : w;
-		String name = fit(g, title.isEmpty() ? "Bingo" : title, b.snakes ? room - 16 : w - 120);
-		text(g, name, (room - g.getFontMetrics().stringWidth(name)) / 2, 20, ORANGE);
+		String name = fit(g, title.isEmpty() ? "Bingo" : title, w - 120);
+		text(g, name, (w - g.getFontMetrics().stringWidth(name)) / 2, 20, ORANGE);
 		// close and the details column's fold, each lit while the mouse is over it (the areas a press takes, topButton)
 		net.runelite.api.Point mouse = client.getMouseCanvasPosition();
 		int over = mouse == null || grab != Grab.NONE ? 0 : topButton(mouse.getX() - x, mouse.getY() - y);
@@ -907,13 +957,10 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		button(g, cx, cy, over == 1);
 		g.drawLine(cx + 6, cy + 6, cx + 15, cy + 15);
 		g.drawLine(cx + 15, cy + 6, cx + 6, cy + 15);
-		if (!b.snakes)
-		{
-			button(g, fx, cy, over == 2);
-			// ">" pushes the column away, "<" pulls it out
-			int point = details ? fx + 14 : fx + 8, back = details ? fx + 8 : fx + 14;
-			g.drawPolyline(new int[]{back, point, back}, new int[]{cy + 5, cy + 11, cy + 17}, 3);
-		}
+		button(g, fx, cy, over == 2);
+		// ">" pushes the column away, "<" pulls it out
+		int point = details ? fx + 14 : fx + 8, back = details ? fx + 8 : fx + 14;
+		g.drawPolyline(new int[]{back, point, back}, new int[]{cy + 5, cy + 11, cy + 17}, 3);
 		g.setStroke(new BasicStroke(1));
 
 		// grid, with a marker per row on the left and per column under it
@@ -933,6 +980,10 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		for (int i = 0; i < b.tiles.size() && i < n * n; i++)
 		{
 			drawTile(g, b.tiles.get(i), gx + (i % n) * (t + GAP), gy + (i / n) * (t + GAP), t, i == picked);
+		}
+		if (b.snakes)
+		{
+			drawRoad(g, b, PAD, TOP + PAD, t);
 		}
 		// details column: the team, the picked tile, the standings
 		cuts.clear();
@@ -969,7 +1020,8 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			tooltipManager.clear();
 			int mx = mouse.getX() - x, my = mouse.getY() - y;
 			int hover = tileAt(mx, my);
-			String tip = hover >= 0 && hover < b.tiles.size() ? b.tiles.get(hover).title
+			String tip = b.snakes && roadAt(mx, my) >= 0 ? squareName(b, roadAt(mx, my))
+				: hover >= 0 && hover < b.tiles.size() ? b.tiles.get(hover).title
 				: column == null || !column.contains(mx, my) ? null : cuts.entrySet().stream().filter(c -> c.getKey().contains(mx, my)).map(Map.Entry::getValue).findFirst().orElse(null);
 			if (tip != null && !tip.isBlank())
 			{
@@ -1014,15 +1066,15 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 		if (b.snakes)
 		{
-			ly = snakesLines(g, b, own, sx, ly, sw);
+			ly = squareLines(g, b, own, sx, ly, sw);
 		}
 		else if (picked >= 0 && picked < b.tiles.size())
 		{
 			Tile p = b.tiles.get(picked);
-			ly = header(g, p.title, "tile", sx, ly + 4, sw, ORANGE);
+			ly = header(g, "Tile Details", "tile", sx, ly + 4, sw, ORANGE);
 			if (!collapsed.contains("tile"))
 			{
-				ly = tileLines(g, p, sx, ly, sw, 0);
+				ly = tileDetails(g, p, sx, ly, sw, 0, true);
 			}
 		}
 		long now = System.currentTimeMillis();
@@ -1033,9 +1085,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 				ly = header(g, "Bonus Tile", "bonus", sx, ly + 4, sw, ORANGE);
 				if (!collapsed.contains("bonus"))
 				{
-					g.setFont(FontManager.getRunescapeBoldFont());
-					text(g, cut(g, p.title, sw - 16, new Rectangle(sx, ly, sw, ROW_H)), sx + 8, ly + 15, CREAM);
-					ly = tileLines(g, p, sx, ly + ROW_H, sw, p.to - now);
+					ly = tileDetails(g, p, sx, ly, sw, p.to - now, true);
 				}
 			}
 		}
@@ -1059,50 +1109,242 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			Standing s = teams.get(i);
 			String value = s.where == null ? number(s.points) : s.where;
 			ly = s.id == null ? line(g, (i + 1) + ". " + s.name, value, sx, ly, sw, s.own ? YELLOW : ORANGE)
+				: b.snakes ? pawnRow(g, s, i, s == own, sx, ly, sw)
 				: teamRow(g, (i + 1) + ". " + s.name, value, s.id, s.own, s == own, sx, ly, sw);
+		}
+		if (b.snakes && !b.moves.isEmpty())
+		{
+			ly = rolls(g, b, sx, ly, sw);
 		}
 		return ly + 4;
 	}
 
-	// Snakes and ladders: the square the team stands on, and its rolls with the newest first
-	private int snakesLines(Graphics2D g, Board b, Standing team, int sx, int ly, int sw)
+	// Snakes and ladders: the square the team stands on, or the one clicked on the road
+	private int squareLines(Graphics2D g, Board b, Standing team, int sx, int ly, int sw)
 	{
-		ly = header(g, b.square > b.squares ? "Finished" : b.square > 0 ? "Square " + b.square + " of " + b.squares : "Start", "square", sx, ly + 4, sw, ORANGE);
-		if (!collapsed.contains("square") && !b.tiles.isEmpty())
+		int n = looked;
+		if (n > 0 && n <= b.path.size() && n != b.square)
 		{
-			Tile p = b.tiles.get(0);
-			Rectangle at = new Rectangle(sx + (sw - drawn) / 2, ly + 4, drawn, drawn);
-			square = at;
-			drawTile(g, p, at.x, at.y, drawn, picked == 0);
-			ly += drawn + 8;
-			g.setFont(FontManager.getRunescapeBoldFont());
-			String name = cut(g, p.title, sw - 16, new Rectangle(sx, ly, sw, ROW_H));
-			text(g, name, sx + (sw - g.getFontMetrics().stringWidth(name)) / 2, ly + 17, CREAM);
-			ly = tileLines(g, p, sx, ly + 26, sw, 0);
+			ly = header(g, "Square " + n + " of " + b.squares, "square", sx, ly + 4, sw, ORANGE);
+			Tile p = b.path.get(n - 1);
+			return collapsed.contains("square") ? ly
+				: p.title == null || p.title.isEmpty() ? paragraph(g, b.jumps.stream().filter(j -> j.from == n).map(j -> (j.to > n ? "Ladder" : "Snake") + " to square " + j.to).findFirst().orElse(""), sx + 8, ly + 2, sw - 16, false)
+				: tileDetails(g, p, sx, ly, sw, 0, p.done);
 		}
-		else if (!collapsed.contains("square"))
+		ly = header(g, b.square > b.squares ? "Finished" : b.square > 0 ? "Square " + b.square + " of " + b.squares : "Start", "square", sx, ly + 4, sw, ORANGE);
+		if (collapsed.contains("square"))
+		{
+			return ly;
+		}
+		if (b.tiles.isEmpty())
 		{
 			// Start and Finished have no square (user, 2026-11-29)
-			ly = paragraph(g, b.square > b.squares ? (team == null || team.own ? "You" : team.name) + " reached the finish line!" : "No rolls yet", sx + 8, ly + 2, sw - 16, false);
+			return paragraph(g, b.square > b.squares ? (team == null || team.own ? "You" : team.name) + " reached the finish line!" : "No rolls yet", sx + 8, ly + 2, sw - 16, false);
 		}
-		if (!b.moves.isEmpty())
+		square = new Rectangle(sx + 8, ly + 2, SQUARE, SQUARE);
+		return tileDetails(g, b.tiles.get(0), sx, ly, sw, 0, true);
+	}
+
+	// A tile's or square's details: its picture, title and count as a bar, then its lines (status: with its Status)
+	private int tileDetails(Graphics2D g, Tile p, int sx, int ly, int sw, long timeLeft, boolean status)
+	{
+		Rectangle at = new Rectangle(sx + 8, ly + 2, SQUARE, SQUARE);
+		g.setColor(SLATE);
+		g.fillRect(at.x, at.y, at.width, at.height);
+		drawPicture(g, p.img, (int) Math.min(Integer.MAX_VALUE, Math.max(1, p.need)), at.x + 4, at.y + 4, SQUARE - 8, SQUARE - 8);
+		frame(g, at.x, at.y, SQUARE, snakes() && picked == 0 && looked == 0 ? YELLOW : p.done ? GREEN : p.wait ? WAIT : GOLD);
+		// the title on two lines, the bar under it
+		g.setFont(FontManager.getRunescapeBoldFont());
+		int tx = at.x + SQUARE + 8, tw = sw - SQUARE - 24;
+		List<String> name = lines(g.getFontMetrics(), p.title == null ? "" : p.title, tw);
+		int ty = ly + (name.size() > 1 ? 16 : 25);
+		for (int i = 0; i < Math.min(2, name.size()); i++)
 		{
-			ly = header(g, "Rolls", "rolls", sx, ly + 4, sw, ORANGE);
-			for (int i = 0; i < b.moves.size() && !collapsed.contains("rolls"); i++)
+			// the last line that fits takes the rest, cut
+			String line = i == 1 ? String.join(" ", name.subList(1, name.size())) : name.get(0);
+			text(g, cut(g, line, tw, new Rectangle(tx, ly, tw, SQUARE - 18)), tx, ty + 17 * i, CREAM);
+		}
+		if (p.need > 0)
+		{
+			bar(g, p, tx, ly + 43, tw);
+		}
+		return tileLines(g, p, sx, ly + SQUARE + 6, sw, timeLeft, status);
+	}
+
+	// A count as a bar with its numbers: green as it fills, orange for drops that wait for a captain
+	private void bar(Graphics2D g, Tile p, int bx, int by, int bw)
+	{
+		double part = p.done || p.wait ? 1 : Math.min(1, p.have / p.need);
+		g.setColor(Color.BLACK);
+		g.fillRect(bx, by, bw, 18);
+		Color c = p.wait && !p.done ? WAIT : GREEN;
+		int full = (int) ((bw - 4) * part);
+		g.setColor(shade(c, 0.7));
+		g.fillRect(bx + 2, by + 2, full, 14);
+		g.setColor(shade(c, 0.9));
+		g.fillRect(bx + 2, by + 2, full, 5);
+		g.setColor(edgeLight);
+		g.drawRect(bx, by, bw - 1, 17);
+		g.setFont(FontManager.getRunescapeFont());
+		String s = count(p.have) + " / " + count(p.need);
+		text(g, s, bx + (bw - g.getFontMetrics().stringWidth(s)) / 2, by + 16, Color.WHITE);
+	}
+
+	// The rolls, newest first: the die, from where to where, and the snake or ladder there with where it led
+	private int rolls(Graphics2D g, Board b, int sx, int ly, int sw)
+	{
+		ly = header(g, "Rolls", "rolls", sx, ly + 4, sw, ORANGE);
+		for (int i = 0; i < b.moves.size() && !collapsed.contains("rolls"); i++)
+		{
+			Move m = b.moves.get(i);
+			g.setFont(FontManager.getRunescapeFont());
+			// ponytail: numbered from the rolls sent (the newest 100), so a team past 100 rolls starts over at 1
+			text(g, (b.moves.size() - i) + ".", sx + 8, ly + 18, ORANGE);
+			SnakesRoad.die(g, sx + 30, ly + 2, 22, m.roll);
+			int cx = chip(g, m.from, b.squares, sx + 60, ly + 4, null) + 4;
+			g.setColor(CREAM);
+			g.setStroke(new BasicStroke(1.6f));
+			g.drawLine(cx, ly + 13, cx + 8, ly + 13);
+			g.drawPolyline(new int[]{cx + 5, cx + 8, cx + 5}, new int[]{ly + 10, ly + 13, ly + 16}, 3);
+			g.setStroke(new BasicStroke(1));
+			cx = chip(g, m.landed, b.squares, cx + 14, ly + 4, null) + 5;
+			if (m.to != m.landed)
 			{
-				Move m = b.moves.get(i);
-				// ponytail: numbered from the rolls sent (the newest 100), so a team past 100 rolls starts over at 1
-				ly = line(g, (b.moves.size() - i) + ". Rolled " + m.roll, moved(m, b.squares), sx, ly, sw, ORANGE, m.to > m.landed ? LADDER : m.to < m.landed ? SNAKE : CREAM);
+				if (m.to > m.landed)
+				{
+					SnakesRoad.ladderIcon(g, cx, ly + 4);
+				}
+				else
+				{
+					SnakesRoad.snakeIcon(g, cx, ly + 4);
+				}
+				chip(g, m.to, b.squares, cx + 22, ly + 4, m.to > m.landed ? UP : DOWN);
 			}
+			g.setColor(new Color(0, 0, 0, 60));
+			g.drawLine(sx + 6, ly + 26, sx + sw - 6, ly + 26);
+			ly += 27;
 		}
 		return ly;
 	}
 
-	// A roll's way: "Start to 4, ladder to 10", "48 to End" (the game's font has no arrow)
-	static String moved(Move m, int squares)
+	// A small square of the road with its number, "Start" or "End", edged in a colour; returns its right edge
+	private static int chip(Graphics2D g, int n, int squares, int cx, int cy, Color edge)
 	{
-		String way = (m.from == 0 ? "Start" : String.valueOf(m.from)) + " to " + (m.landed > squares ? "End" : String.valueOf(m.landed));
-		return m.to == m.landed ? way : way + (m.to > m.landed ? ", ladder to " : ", snake to ") + m.to;
+		boolean plain = n > 0 && n <= squares;
+		String s = n == 0 ? "Start" : plain ? String.valueOf(n) : "End";
+		int w = n == 0 ? 40 : 28;
+		g.setColor(n == 0 ? SnakesRoad.START : plain ? SnakesRoad.shade(n) : SnakesRoad.END);
+		g.fillRect(cx, cy, w, 19);
+		if (edge != null)
+		{
+			g.setColor(edge);
+			g.drawRect(cx + 1, cy + 1, w - 3, 16);
+			g.drawRect(cx + 2, cy + 2, w - 5, 14);
+		}
+		g.setColor(CHIP_EDGE);
+		g.drawRect(cx, cy, w - 1, 18);
+		g.setFont(FontManager.getRunescapeFont());
+		int tx = cx + (w - g.getFontMetrics().stringWidth(s)) / 2;
+		if (plain)
+		{
+			g.setColor(CHIP_TEXT);
+			g.drawString(s, tx, cy + 16);
+		}
+		else
+		{
+			text(g, s, tx, cy + 16, Color.WHITE);
+		}
+		return cx + w;
+	}
+
+	// The road with every square's picture, the snakes and ladders over them, the shown team's square and the pawns
+	private void drawRoad(Graphics2D g, Board b, int rx, int ry, int width)
+	{
+		boolean pictures = b.path.stream().anyMatch(s -> s.img != null && !s.img.isEmpty());
+		if (road == null || !road.fits(b.squares, b.jumps, pictures, width))
+		{
+			road = new SnakesRoad(b.squares, b.jumps, pictures, width);
+		}
+		SnakesRoad r = road;
+		r.drawUnder(g, rx, ry);
+		for (int i = 0; i < b.path.size() && i < b.squares; i++)
+		{
+			squarePicture(g, b, i + 1, rx, ry);
+		}
+		r.drawOver(g, rx, ry);
+		if (looked > 0 && looked <= b.squares && looked != b.square)
+		{
+			r.drawLooked(g, rx, ry, looked);
+		}
+		// its picture again, over the snakes and ladders that cross it
+		squarePicture(g, b, b.square, rx, ry);
+		r.drawOwn(g, rx, ry, clamp(b.square, 0, b.squares + 1));
+		Map<Integer, List<Standing>> on = new HashMap<>();
+		for (Standing s : b.teams)
+		{
+			on.computeIfAbsent(clamp((int) s.points, 0, b.squares + 1), k -> new ArrayList<>()).add(s);
+		}
+		on.forEach((n, list) ->
+		{
+			for (int i = list.size() - 1; i >= 0; i--)
+			{
+				r.drawPawn(g, rx, ry, n, i, list.size(), pawn(b, list.get(i)));
+			}
+		});
+		edge(g, rx, ry, r.width, r.height);
+	}
+
+	private void squarePicture(Graphics2D g, Board b, int n, int rx, int ry)
+	{
+		if (n > 0 && n <= b.path.size() && b.path.get(n - 1).img != null)
+		{
+			Rectangle at = road.picture(n);
+			drawPicture(g, b.path.get(n - 1).img, 1, rx + at.x, ry + at.y, at.width, at.height);
+		}
+	}
+
+	// A team's pawn colour; from an older server its place
+	private static int pawn(Board b, Standing s)
+	{
+		return s.pawn == null ? b.teams.indexOf(s) : s.pawn;
+	}
+
+	// The road's square at this window point (0 = Start, the last + 1 = End); -1 for none
+	private int roadAt(int lx, int ly)
+	{
+		SnakesRoad r = road;
+		int rx = lx - PAD, ry = ly - TOP - PAD;
+		return r == null || !snakes() || rx < 0 || ry < 0 || rx >= r.width || ry >= r.height ? -1 : r.at(rx, ry);
+	}
+
+	// A square's name for its tooltip: "23: Zulrah fangs and visage", "22: ladder to 43", "Start"
+	static String squareName(Board b, int n)
+	{
+		if (n == 0 || n > b.squares)
+		{
+			return n == 0 ? "Start" : "End";
+		}
+		String title = n <= b.path.size() ? b.path.get(n - 1).title : null;
+		String jump = b.jumps.stream().filter(j -> j.from == n).map(j -> (j.to > n ? "ladder to " : "snake to ") + j.to).findFirst().orElse("");
+		String what = title == null || title.isEmpty() ? jump : jump.isEmpty() ? title : title + ", " + jump;
+		return what.isEmpty() ? "Square " + n : n + ": " + what;
+	}
+
+	// A Standings row of snakes and ladders (a press shows that team): its place, pawn and square
+	private int pawnRow(Graphics2D g, Standing s, int place, boolean shown, int sx, int sy, int sw)
+	{
+		Rectangle at = new Rectangle(sx + 3, sy + 2, sw - 6, 24);
+		rows.put(at, s.id);
+		rowBox(g, at, shown);
+		g.setFont(FontManager.getRunescapeBoldFont());
+		text(g, String.valueOf(place + 1), at.x + 10, at.y + 19, place == 0 ? GOLD : place == 1 ? SILVER : place == 2 ? BRONZE : CREAM);
+		SnakesRoad.pawn(g, at.x + 33, at.y + 20, 0.9, s.pawn == null ? place : s.pawn);
+		g.setFont(FontManager.getRunescapeFont());
+		int vw = g.getFontMetrics().stringWidth(s.where), right = at.x + at.width - 8;
+		text(g, cut(g, s.name, right - 14 - vw - at.x - 54, at), at.x + 46, at.y + 19, s.own ? YELLOW : shown ? Color.WHITE : ORANGE);
+		text(g, s.where, right - 14 - vw, at.y + 19, CREAM);
+		rowArrow(g, right, at.y + 12, shown);
+		return sy + 27;
 	}
 
 	// A Standings row as a button (a press shows that team's board, view): the header's shade, lit for the board that
@@ -1111,6 +1353,19 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	{
 		Rectangle at = new Rectangle(sx + 3, sy + 2, sw - 6, ROW_H);
 		rows.put(at, id);
+		rowBox(g, at, shown);
+		g.setFont(FontManager.getRunescapeFont());
+		FontMetrics m = g.getFontMetrics();
+		int vw = m.stringWidth(value), right = at.x + at.width - 8;
+		int base = at.y + (at.height + m.getAscent() - m.getDescent()) / 2; // the text's middle on the box's
+		text(g, cut(g, label, sw - vw - 40, at), sx + 8, base, own ? YELLOW : shown ? Color.WHITE : ORANGE);
+		text(g, value, right - 14 - vw, base, CREAM);
+		rowArrow(g, right, at.y + 11, shown);
+		return sy + ROW_H + 3;
+	}
+
+	private void rowBox(Graphics2D g, Rectangle at, boolean shown)
+	{
 		g.setColor(shown ? lit : head);
 		g.fillRect(at.x, at.y, at.width, at.height);
 		edge(g, at.x, at.y, at.width, at.height);
@@ -1119,47 +1374,44 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			g.setColor(litEdge);
 			g.drawRect(at.x + 1, at.y + 1, at.width - 3, at.height - 3);
 		}
-		g.setFont(FontManager.getRunescapeFont());
-		FontMetrics m = g.getFontMetrics();
-		int vw = m.stringWidth(value), right = at.x + at.width - 8;
-		int base = at.y + (at.height + m.getAscent() - m.getDescent()) / 2; // the text's middle on the box's
-		Color arrow = shown ? Color.WHITE : CREAM;
-		text(g, cut(g, label, sw - vw - 40, at), sx + 8, base, own ? YELLOW : shown ? Color.WHITE : ORANGE);
-		text(g, value, right - 14 - vw, base, CREAM);
-		g.setColor(arrow);
-		g.setStroke(new BasicStroke(2));
-		g.drawPolyline(new int[]{right - 5, right - 1, right - 5}, new int[]{at.y + 7, at.y + 11, at.y + 15}, 3);
-		g.setStroke(new BasicStroke(1));
-		return sy + ROW_H + 3;
 	}
 
-	// A tile's progress, points, status, time left (a bonus tile's; 0: none), description and rules from ly down
-	private int tileLines(Graphics2D g, Tile p, int sx, int ly, int sw, long timeLeft)
+	// a ">" at a row's right, its point's middle at my
+	private static void rowArrow(Graphics2D g, int right, int my, boolean shown)
 	{
-		if (p.need > 0)
-		{
-			ly = line(g, "Progress", count(p.have) + " / " + count(p.need), sx, ly, sw);
-		}
+		g.setColor(shown ? Color.WHITE : CREAM);
+		g.setStroke(new BasicStroke(2));
+		g.drawPolyline(new int[]{right - 5, right - 1, right - 5}, new int[]{my - 4, my, my + 4}, 3);
+		g.setStroke(new BasicStroke(1));
+	}
+
+	// A tile's points, status, time left (a bonus tile's; 0: none), description and rules from ly down
+	private int tileLines(Graphics2D g, Tile p, int sx, int ly, int sw, long timeLeft, boolean status)
+	{
 		if (p.counts != null && !p.counts.isEmpty())
 		{
 			ly = line(g, "Counts", p.counts, sx, ly, sw);
 		}
-		if (p.items != null && !p.items.isEmpty())
+		if (p.options != null && !p.options.isEmpty())
+		{
+			ly = optionRows(g, p, sx, ly, sw);
+		}
+		else if (p.items != null && !p.items.isEmpty())
 		{
 			// each item the tile wants and what the team has of it (out of its own number, when it has one)
-			g.setFont(FontManager.getRunescapeBoldFont());
-			text(g, "Items", sx + 8, ly + 16, ORANGE);
-			ly += 20;
 			for (Wanted w : p.items)
 			{
-				ly = line(g, w.name, count(w.have) + (w.need == null ? "" : " / " + count(w.need)), sx, ly, sw, w.need != null && w.have >= w.need ? GREEN : CREAM);
+				ly = wantedLine(g, w, sx, ly, sw);
 			}
 		}
 		if (p.points > 0) // (none on a square of snakes and ladders)
 		{
 			ly = line(g, "Points", number(p.points), sx, ly, sw);
 		}
-		ly = line(g, "Status", p.done ? "Done" : p.wait ? "Needs approval" : p.flipped ? "Flipped" : "Open", sx, ly, sw);
+		if (status)
+		{
+			ly = line(g, "Status", p.done ? "Done" : p.wait ? "Needs approval" : p.flipped ? "Flipped" : "Open", sx, ly, sw);
+		}
 		if (timeLeft > 0)
 		{
 			ly = line(g, "Time Left", left(timeLeft), sx, ly, sw);
@@ -1179,6 +1431,154 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			}
 		}
 		return ly;
+	}
+
+	// The options of a tile as rows with a bar; a press on a row opens it to its items, the one closest to done starts open
+	private int optionRows(Graphics2D g, Tile p, int sx, int ly, int sw)
+	{
+		ly += 2;
+		int best = closest(p.options);
+		for (int i = 0; i < p.options.size(); i++)
+		{
+			List<Group> o = p.options.get(i);
+			boolean done = o.stream().allMatch(Group::done), opens = o.size() > 1 || o.get(0).items.size() > 1;
+			// in its own set of keys while it starts open, so a press means "other than it starts" in both
+			String key = (i == best ? "open:" : "shut:") + p.id + ":" + i;
+			boolean open = opens && collapsed.contains(key) != (i == best);
+			Rectangle at = new Rectangle(sx + 3, ly, sw - 6, 28);
+			g.setColor(head);
+			g.fillRect(at.x, at.y, at.width, at.height);
+			edge(g, at.x, at.y, at.width, at.height);
+			if (done)
+			{
+				g.setColor(GREEN);
+				g.drawRect(at.x + 1, at.y + 1, at.width - 3, at.height - 3);
+			}
+			if (opens)
+			{
+				heads.put(at, key);
+				g.setColor(CREAM);
+				int mx = at.x + 8, my = at.y + 6;
+				g.fillPolygon(open ? new Polygon(new int[]{mx, mx + 10, mx + 5}, new int[]{my + 2, my + 2, my + 8}, 3)
+					: new Polygon(new int[]{mx, mx + 6, mx}, new int[]{my, my + 5, my + 10}, 3));
+			}
+			g.setFont(FontManager.getRunescapeFont());
+			int right = at.x + at.width - 9, base = at.y + 18, nx = at.x + 22;
+			if (done)
+			{
+				tick(g, right - 10, at.y + 6);
+				right -= 15;
+			}
+			String value = done ? "Done" : counts(sum(o, false), sum(o, true));
+			right -= g.getFontMetrics().stringWidth(value);
+			text(g, value, right, base, done ? GREEN : CREAM);
+			if (p.options.size() > 1)
+			{
+				text(g, (i + 1) + ".", nx, base, ORANGE);
+				nx += i < 9 ? 16 : 24;
+			}
+			text(g, cut(g, optionName(o, open), right - 6 - nx, at), nx, base, done ? GREEN : CREAM);
+			g.setColor(Color.BLACK);
+			g.fillRect(at.x + 3, at.y + 21, at.width - 6, 5);
+			g.setColor(GREEN);
+			g.fillRect(at.x + 4, at.y + 22, (int) ((at.width - 8) * part(o)), 3);
+			ly += 30;
+			if (!open)
+			{
+				continue;
+			}
+			for (int j = 0; j < o.size(); j++)
+			{
+				Group of = o.get(j);
+				if (o.size() > 1)
+				{
+					ly = optionLine(g, (j > 0 ? "and " : "") + of.label, counts(of.have, of.need), sx + 14, ly, sx + sw - 14, of.done() ? GREEN : CREAM);
+				}
+				for (Wanted w : of.items.size() > 1 ? of.items : Collections.<Wanted>emptyList())
+				{
+					Color c = (w.need == null ? w.have > 0 && of.done() : w.have >= w.need) ? GREEN : w.have > 0 ? CREAM : DIM;
+					ly = optionLine(g, w.name, w.need == null ? count(w.have) : counts(w.have, w.need), sx + 22, ly, sx + sw - 14, c);
+				}
+			}
+			ly += 4;
+		}
+		return ly + 2;
+	}
+
+	private int optionLine(Graphics2D g, String label, String value, int lx, int ly, int right, Color c)
+	{
+		g.setFont(FontManager.getRunescapeFont());
+		int vx = right - g.getFontMetrics().stringWidth(value);
+		text(g, cut(g, label, vx - 8 - lx, new Rectangle(lx, ly, right - lx, 19)), lx, ly + 15, c);
+		text(g, value, vx, ly + 15, c);
+		return ly + 19;
+	}
+
+	private static String counts(double have, double need)
+	{
+		return count(have) + " / " + count(need);
+	}
+
+	private static double sum(List<Group> option, boolean need)
+	{
+		return option.stream().mapToDouble(x -> need ? x.need : x.have).sum();
+	}
+
+	private static double part(List<Group> option)
+	{
+		double need = sum(option, true);
+		return need <= 0 ? 0 : Math.min(1, sum(option, false) / need);
+	}
+
+	// The option closest to done, the first on a tie (closestOption in models/bingo.ts)
+	static int closest(List<List<Group>> options)
+	{
+		int best = 0;
+		for (int i = 1; i < options.size(); i++)
+		{
+			best = part(options.get(i)) > part(options.get(best)) ? i : best;
+		}
+		return best;
+	}
+
+	// An option on its row: its groups ("1 of any and 1 of any"); while it is shut, what they are of ("2 of Dragon boots, ...")
+	static String optionName(List<Group> option, boolean open)
+	{
+		return option.stream().map(x -> open || x.items.size() < 2 ? x.label
+			: x.label.replaceFirst(" (any|each)$", " ") + x.items.stream().map(w -> w.name).collect(Collectors.joining(", "))).collect(Collectors.joining(" and "));
+	}
+
+	private static void tick(Graphics2D g, int tx, int ty)
+	{
+		g.setColor(GREEN);
+		g.setStroke(new BasicStroke(2));
+		g.drawPolyline(new int[]{tx, tx + 3, tx + 8}, new int[]{ty + 5, ty + 8, ty + 1}, 3);
+		g.setStroke(new BasicStroke(1));
+	}
+
+	// An item of a tile: with its own number a box, ticked once the team has that many
+	private int wantedLine(Graphics2D g, Wanted w, int sx, int ly, int sw)
+	{
+		if (w.need == null)
+		{
+			return line(g, w.name, count(w.have), sx, ly, sw, CREAM);
+		}
+		boolean ok = w.have >= w.need;
+		g.setColor(Color.BLACK);
+		g.fillRect(sx + 9, ly + 2, 13, 13); // the middle of the text's capitals
+		g.setColor(edgeLight);
+		g.drawRect(sx + 9, ly + 2, 12, 12);
+		if (ok)
+		{
+			g.setColor(GREEN);
+			g.setStroke(new BasicStroke(2));
+			g.drawPolyline(new int[]{sx + 12, sx + 15, sx + 19}, new int[]{ly + 8, ly + 11, ly + 5}, 3);
+			g.setStroke(new BasicStroke(1));
+		}
+		line(g, w.name, count(w.have) + " / " + count(w.need), sx + 20, ly, sw - 20, ok ? GREEN : CREAM, ok ? GREEN : CREAM);
+		g.setColor(new Color(0, 0, 0, 60));
+		g.drawLine(sx + 6, ly + ROW_H - 1, sx + 25, ly + ROW_H - 1);
+		return ly + ROW_H;
 	}
 
 	// "5h 12m", "3m"
@@ -1302,7 +1702,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private int topButton(int lx, int ly)
 	{
 		int right = lastW - PAD;
-		return ly < 0 || ly > TOP || lx < right - (snakes() ? 24 : 50) || lx >= lastW ? 0 : lx >= right - 24 ? 1 : 2;
+		return ly < 0 || ly > TOP || lx < right - 50 || lx >= lastW ? 0 : lx >= right - 24 ? 1 : 2;
 	}
 
 	private int line(Graphics2D g, String label, String value, int sx, int sy, int sw)
@@ -1489,7 +1889,8 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		{
 			return false;
 		}
-		Image s = scaled.get(link);
+		String key = link + " " + bw; // the road and the details column draw it at their own size
+		Image s = scaled.get(key);
 		if (s == null)
 		{
 			BufferedImage full = images.get(link);
@@ -1500,7 +1901,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			}
 			double k = Math.min(1, Math.min((double) bw / full.getWidth(), (double) bh / full.getHeight()));
 			s = k == 1 ? full : full.getScaledInstance(Math.max(1, (int) (full.getWidth() * k)), Math.max(1, (int) (full.getHeight() * k)), Image.SCALE_SMOOTH);
-			scaled.put(link, s);
+			scaled.put(key, s);
 		}
 		g.drawImage(s, bx + (bw - s.getWidth(null)) / 2, by + (bh - s.getHeight(null)) / 2, null);
 		return true;
@@ -1764,6 +2165,22 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		if (at == Grab.NONE)
 		{
 			Board b = shown();
+			int n = roadAt(lx, ly);
+			if (b != null && n >= 0 && n != b.square)
+			{
+				// another square: its details show, nothing follows it and what is followed stays (user, 2026-11-30)
+				looked = n == looked || n > b.squares ? 0 : n;
+				return e;
+			}
+			boolean back = n >= 0 && looked > 0; // the own square, from another one: back to it
+			if (n >= 0 || config.unpickOutside() && (column == null || !column.contains(lx, ly)))
+			{
+				looked = 0;
+			}
+			if (back && picked == 0)
+			{
+				return e;
+			}
 			boolean own = b == board; // a pick on another team's board follows nothing
 			List<Tile> ts = b == null ? Collections.<Tile>emptyList() : b.tiles;
 			int i = tileAt(lx, ly);
@@ -1797,7 +2214,10 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		Rectangle sq = square, in = column;
 		if (snakes())
 		{
-			return sq != null && in != null && in.contains(lx, ly) && sq.contains(lx, ly) ? 0 : -1;
+			// the team's own square: on the road, or its picture in the column
+			Board b = shown();
+			int n = roadAt(lx, ly);
+			return b != null && n > 0 && n == b.square || sq != null && in != null && in.contains(lx, ly) && sq.contains(lx, ly) ? 0 : -1;
 		}
 		int n = cells(), step = drawn + GAP;
 		int gx = lx - (PAD + markers() * step), gy = ly - (TOP + PAD);
@@ -1835,25 +2255,23 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			endGrab();
 			return e;
 		}
-		else if (snakes())
-		{
-			// the side edges scale the column, the corners the window's height too; on the left the right edge stays
-			boolean left = grab == Grab.LEFT || grab == Grab.BOTTOM_LEFT;
-			snakesW = clamp(r.width - 2 * PAD + (left ? -dx : dx), MIN_SNAKES, roomWide() - 2 * PAD);
-			if (grab == Grab.BOTTOM_LEFT || grab == Grab.BOTTOM_RIGHT)
-			{
-				snakesH = clamp(r.height + dy, MIN_COLUMN, roomTall());
-			}
-			x = left ? r.x + r.width - width(n, 0) : x;
-		}
 		else
 		{
-			// scaling: the edge or corner moves by about one tile step per n + 1 pixels of drag, never past largestTile
+			// scaling: the edge or corner moves by about one tile step per n + 1 pixels of drag, never past largest
+			// (snakes and ladders: the road's width, pixel for pixel)
 			int pull = grab == Grab.LEFT ? -dx : grab == Grab.RIGHT ? dx : grab == Grab.BOTTOM_LEFT ? (dy - dx) / 2 : (dx + dy) / 2;
-			tile = Math.max(MIN_TILE, Math.min(largestTile(n), grabTile + pull / (n + markers())));
+			int size = snakes() ? clamp(grabTile + pull, MIN_ROAD, largest(n)) : clamp(grabTile + pull / (n + markers()), MIN_TILE, largest(n));
+			if (snakes())
+			{
+				roadW = size;
+			}
+			else
+			{
+				tile = size;
+			}
 			if (grab == Grab.LEFT || grab == Grab.BOTTOM_LEFT)
 			{
-				x = r.x + r.width - width(n, tile); // the right edge stays
+				x = r.x + r.width - width(n, size); // the right edge stays
 			}
 		}
 		getBounds().setLocation(x, y);
@@ -1867,8 +2285,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		configManager.setConfiguration(CabbingoConfig.GROUP, "boardX", x);
 		configManager.setConfiguration(CabbingoConfig.GROUP, "boardY", y);
 		configManager.setConfiguration(CabbingoConfig.GROUP, "boardTile", tile);
-		configManager.setConfiguration(CabbingoConfig.GROUP, "snakesW", snakesW);
-		configManager.setConfiguration(CabbingoConfig.GROUP, "snakesH", snakesH);
+		configManager.setConfiguration(CabbingoConfig.GROUP, "roadW", roadW);
 	}
 
 	// The tile size from the plugin's settings (Board tile size); a drag in progress keeps its own
@@ -1880,27 +2297,31 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 	}
 
-	// The largest tile at which the window takes at most 4/5 of the game's width and height (the grid; the details
+	// The largest tile (or road width) at which the window takes at most 4/5 of the game's width and height (the grid; the details
 	// column scrolls past 2/3 of the height), so an edge or corner is always left on screen to scale it back
-	private int largestTile(int n)
+	private int largest(int n)
 	{
-		int byWidth = (roomWide() - 2 * PAD - (details() ? SIDE : -GAP)) / (n + markers()) - GAP;
-		int byHeight = (roomTall() - TOP - 2 * PAD + GAP) / (n + markers()) - GAP;
-		return Math.max(MIN_TILE, Math.min(MAX_TILE, Math.min(byWidth, byHeight)));
-	}
-
-	// The most width and height the window takes
-	private int roomWide()
-	{
-		int cw = client.getCanvasWidth() * 4 / 5;
+		int cw = client.getCanvasWidth(), tall = client.getCanvasHeight() * 4 / 5;
 		Rectangle side = keepOut;
-		// so it always fits beside the side panel, on its wider side
-		return side == null ? cw : Math.min(cw, Math.max(side.x, client.getCanvasWidth() - side.x - side.width));
+		if (side == null)
+		{
+			return largest(n, cw * 4 / 5, tall);
+		}
+		// so it always fits beside the side panel, on its wider side, or (a tall, narrow client) over the whole width above it
+		return Math.max(largest(n, Math.min(cw * 4 / 5, Math.max(side.x, cw - side.x - side.width)), tall), largest(n, cw, Math.min(tall, side.y)));
 	}
 
-	private int roomTall()
+	// The largest in this much room
+	private int largest(int n, int wide, int tall)
 	{
-		return client.getCanvasHeight() * 4 / 5;
+		Board b = shown();
+		if (b != null && b.snakes)
+		{
+			return Math.max(MIN_ROAD, Math.min(wide - 2 * PAD - (details() ? GAP + sideWidth() : 0), SnakesRoad.widthFor(b.squares, tall - TOP - 2 * PAD)));
+		}
+		int byWidth = (wide - 2 * PAD - (details() ? SIDE : -GAP)) / (n + markers()) - GAP;
+		int byHeight = (tall - TOP - 2 * PAD + GAP) / (n + markers()) - GAP;
+		return Math.max(MIN_TILE, Math.min(MAX_TILE, Math.min(byWidth, byHeight)));
 	}
 
 	private static int clamp(int v, int least, int most)

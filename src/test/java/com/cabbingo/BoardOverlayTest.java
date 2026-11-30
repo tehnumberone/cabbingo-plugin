@@ -48,14 +48,67 @@ public class BoardOverlayTest
 		Wants w = new Gson().fromJson(json, Wants.class);
 		assertTrue(w.board == null && w.snakes.snakes && w.snakes.square == 10 && w.snakes.bonus.isEmpty());
 		assertEquals("Square 10", w.snakes.teams.get(0).where);
-		BoardOverlay.Move m = w.snakes.moves.get(0);
-		assertEquals("Start to 4, ladder to 10", BoardOverlay.moved(m, 20));
-		m.from = 18;
-		m.landed = 19;
-		m.to = 3;
-		assertEquals("18 to 19, snake to 3", BoardOverlay.moved(m, 20));
-		m.landed = m.to = 21;
-		assertEquals("18 to End", BoardOverlay.moved(m, 20));
+		assertTrue("an older server sends no road", w.snakes.path.isEmpty() && w.snakes.jumps.isEmpty() && w.snakes.teams.get(0).pawn == null);
+		assertEquals("Square 3", BoardOverlay.squareName(w.snakes, 3));
+		json = "{\"squares\":4,\"jumps\":[{\"from\":2,\"to\":4},{\"from\":3,\"to\":1}],\"path\":[{\"title\":\"Whip\",\"img\":\"\"},{\"title\":\"\",\"img\":\"\"},{\"title\":\"Bow\",\"img\":\"\"}]}";
+		BoardOverlay.Board b = new Gson().fromJson(json, BoardOverlay.Board.class);
+		String[] names = {"Start", "1: Whip", "2: ladder to 4", "3: Bow, snake to 1", "Square 4", "End"};
+		for (int n = 0; n < names.length; n++)
+		{
+			assertEquals(names[n], BoardOverlay.squareName(b, n));
+		}
+	}
+
+	// the road: Start, every square and End where the site draws them (windPath in models/snakes-art.ts), and found again
+	@Test
+	public void optionsOfATile()
+	{
+		BoardOverlay.Tile t = new Gson().fromJson("{options:[[{label:'Venenatis kills',have:100,need:300}],[{label:'2 of any',have:1,need:2,items:[{name:'Helm',have:1},{name:'Mace',have:0}]},{label:'Orb',have:0,need:1,items:[{name:'Orb',have:0,need:1}]}]]}", BoardOverlay.Tile.class);
+		assertEquals(0, BoardOverlay.closest(t.options)); // a tie: the first
+		assertEquals("Venenatis kills", BoardOverlay.optionName(t.options.get(0), false));
+		assertEquals("2 of Helm, Mace and Orb", BoardOverlay.optionName(t.options.get(1), false));
+		assertEquals("2 of any and Orb", BoardOverlay.optionName(t.options.get(1), true));
+		t.options.get(1).forEach(g -> g.raise("mace", 5));
+		assertEquals(2, t.options.get(1).get(0).have, 0); // never past its own number
+		assertEquals(0, t.options.get(1).get(1).have, 0);
+		assertEquals(1, BoardOverlay.closest(t.options));
+		assertTrue(t.options.get(1).get(0).done());
+	}
+
+	@Test
+	public void roadAsOnTheSite()
+	{
+		for (int squares : new int[]{30, 40, 50, 60, 80, 100})
+		{
+			SnakesRoad r = new SnakesRoad(squares, new java.util.ArrayList<>(), true, 480);
+			assertEquals(squares + 2, r.cells().size());
+			assertTrue(SnakesRoad.height(squares, SnakesRoad.widthFor(squares, 400)) <= 400);
+			for (int n = 0; n < r.cells().size(); n++)
+			{
+				SnakesRoad.Cell c = r.cells().get(n);
+				assertEquals(n, r.at(c.x * r.k, c.y * r.k));
+			}
+		}
+		SnakesRoad r = new SnakesRoad(50, new java.util.ArrayList<>(), true, 480);
+		assertEquals(470, r.height);
+		assertEquals(-1, r.at(1, 1));
+		assertEquals(17.583, r.cells().get(0).x, 0.01);
+		assertEquals(87.605, r.cells().get(0).y, 0.01);
+		assertEquals(90.256, r.cells().get(10).x, 0.01);
+		assertEquals(69.071, r.cells().get(10).y, 0.01);
+		assertEquals(27.048, r.cells().get(23).x, 0.01);
+		assertEquals(48.033, r.cells().get(23).y, 0.01);
+		assertEquals(82.381, r.cells().get(51).x, 0.01);
+		assertEquals(9.412, r.cells().get(51).y, 0.01);
+		for (int n = 1; n <= 6; n++)
+		{
+			int pips = 0;
+			for (int p = 0; p < 9; p++)
+			{
+				pips += SnakesRoad.pip(n, p) ? 1 : 0;
+			}
+			assertEquals(n, pips);
+		}
 	}
 
 	// a kill shown on the board before the server has it: 5 minutes, or until TempleOSRS has it for a TempleOSRS tile

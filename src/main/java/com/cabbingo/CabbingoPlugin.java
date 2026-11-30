@@ -345,10 +345,7 @@ public class CabbingoPlugin extends Plugin
 		MenuEntry[] entries = client.getMenu().getMenuEntries();
 		if (boardOverlay.covers(mouse.getX(), mouse.getY()))
 		{
-			if (!boardOverlay.snakes()) // all column, nothing to hide
-			{
-				menuEntry(boardOverlay.details() ? "Hide details" : "Show details", boardOverlay::toggleDetails);
-			}
+			menuEntry(boardOverlay.details() ? "Hide details" : "Show details", boardOverlay::toggleDetails);
 			// a tile under the mouse: pin it, so the tile text panel and infobox follow it alone (user, 2026-11-24)
 			String id = boardOverlay.tileIdAt(mouse.getX(), mouse.getY());
 			if (id != null && (config.tilePanel() || config.tileInfoBox()))
