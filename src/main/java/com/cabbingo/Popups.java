@@ -103,9 +103,8 @@ class Popups
 	/** Popups not shown yet come again at the next start. */
 	void stop()
 	{
-		String[] waiting = popups.stream().map(p -> p.id).filter(Objects::nonNull).toArray(String[]::new);
-		unsee(waiting, Long.MAX_VALUE);
-		if (Arrays.asList(waiting).contains("ended"))
+		unsee(popups.stream().map(p -> p.id).filter(Objects::nonNull).toArray(String[]::new), Long.MAX_VALUE);
+		if (popups.stream().anyMatch(p -> "ended".equals(p.id)))
 		{
 			configManager.unsetConfiguration(CabbingoConfig.GROUP, "ended");
 		}
@@ -131,7 +130,7 @@ class Popups
 	void welcome(Wants w)
 	{
 		snakes = "Snakes and ladders".equals(w.mode);
-		if (!w.onTeam)
+		if (!w.listed())
 		{
 			return;
 		}
@@ -154,7 +153,7 @@ class Popups
 	void ended(Wants w)
 	{
 		long now = System.currentTimeMillis();
-		if (w == null || !w.onTeam || now < w.end || now > w.end + 24 * Team.HOUR || client.getGameState() != GameState.LOGGED_IN
+		if (w == null || !w.listed() || now < w.end || now > w.end + 24 * Team.HOUR || client.getGameState() != GameState.LOGGED_IN
 			|| String.valueOf(w.end).equals(config.ended()))
 		{
 			return;
@@ -182,24 +181,15 @@ class Popups
 		for (Finished f : finished)
 		{
 			ids.add(f.id);
-			if (f.id.equals("bingo"))
+			if (isAll(f.id))
 			{
-				if (full)
-				{
-					String total = f.points + (f.points == 1 ? " point" : " points");
-					popups.add(new Popup("Bingo finished!", "You completed all the tiles!",
-						"<col=ef1020>Bingo finished!</col> You completed all the tiles! Total points: " + total, false, f.id));
-					poppedAt.put(f.id, System.currentTimeMillis());
-				}
-				continue;
-			}
-			if (f.id.equals("snakes"))
-			{
-				// the team reached End (user, 2026-11-29)
 				if (finishedSeen != null && !finishedSeen.contains(f.id))
 				{
-					popups.add(new Popup("Snakes and ladders finished!", "You reached the finish line!",
-						"<col=ef1020>Snakes and ladders finished!</col> You reached the finish line!", false, f.id));
+					boolean bingo = f.id.equals("bingo");
+					String title = bingo ? "Bingo finished!" : "Snakes and ladders finished!";
+					String text = bingo ? "You completed all the tiles!" : "You reached the finish line!";
+					popups.add(new Popup(title, text, "<col=ef1020>" + title + "</col> " + text
+						+ (bingo ? " Total points: " + f.points + (f.points == 1 ? " point" : " points") : ""), false, f.id));
 					poppedAt.put(f.id, System.currentTimeMillis());
 				}
 				continue;

@@ -213,7 +213,7 @@ class Team
 					{
 						wants = w;
 						onWants.accept(w);
-						if (w != null && w.onTeam && asked != null)
+						if (w != null && Boolean.TRUE.equals(w.onTeam) && asked != null)
 						{
 							sayReady(w, asked);
 						}
@@ -230,16 +230,17 @@ class Team
 		});
 	}
 
-	// Set up right, the Team URL and the account: said once for the two, also before the start (user, 2026-11-29)
+	// Set up right, the Team URL and the account: said once for the two, also before the start (user, 2026-11-29). Kept per
+	// account (RuneLite's RS profile), so a switch between two accounts does not say it again.
 	private void sayReady(Wants w, String asked)
 	{
 		String key = Integer.toHexString(asked.hashCode());
 		long now = System.currentTimeMillis();
-		if (now > w.end || key.equals(config.setUp()) || client.getGameState() != GameState.LOGGED_IN)
+		if (now > w.end || key.equals(configManager.getRSProfileConfiguration(CabbingoConfig.GROUP, "setUp")) || client.getGameState() != GameState.LOGGED_IN)
 		{
 			return;
 		}
-		configManager.setConfiguration(CabbingoConfig.GROUP, "setUp", key);
+		configManager.setRSProfileConfiguration(CabbingoConfig.GROUP, "setUp", key);
 		String name = w.name == null || w.name.isEmpty() ? "your bingo" : Text.escapeJagex(w.name);
 		client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
 			"<col=007f00>Cabbingo: you are set up for " + name + ". Your drops, kills and XP count" + (now < w.start ? " once it starts." : ".") + "</col>", null);

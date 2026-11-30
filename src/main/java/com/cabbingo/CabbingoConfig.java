@@ -262,7 +262,7 @@ public interface CabbingoConfig extends Config
 	}
 
 	// the board's tile size: dragging the board's edges and corners sets it too; drawn smaller while the game is too
-	// small for it (BoardOverlay.largestTile)
+	// small for it (BoardOverlay.largest)
 	@Range(min = 16, max = 96)
 	@Units(Units.PIXELS)
 	@ConfigItem(
@@ -399,13 +399,6 @@ public interface CabbingoConfig extends Config
 	// the end of the last bingo "Event ended!" was shown for
 	@ConfigItem(keyName = "ended", name = "", description = "", hidden = true)
 	default String ended()
-	{
-		return "";
-	}
-
-	// the Team URL and account (hashed) the chat said are set up right
-	@ConfigItem(keyName = "setUp", name = "", description = "", hidden = true)
-	default String setUp()
 	{
 		return "";
 	}

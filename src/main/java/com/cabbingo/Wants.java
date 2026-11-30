@@ -11,7 +11,9 @@ class Wants
 {
 	long start;
 	long end;
-	boolean onTeam; // the logged-in player is on the team's list, before, during and after the bingo (Team.fetch sends the name)
+	// the logged-in player is on the team's list, before, during and after the bingo (Team.fetch sends the name); null: a
+	// self-hosted worker from before 1.2.0
+	Boolean onTeam;
 	boolean offTeam; // the bingo runs and the logged-in player is not on the team's list (Team.fetch sends the name)
 	String name; // the bingo's title
 	String mode; // the game mode; none (an older server) is Bingo
@@ -30,6 +32,12 @@ class Wants
 	BoardOverlay.Board board; // the in-game board; null for snakes and ladders or an older server (2026-11-12)
 	BoardOverlay.Board snakes; // the same of a snakes and ladders bingo: the team's square and rolls (2026-11-29)
 	String rev; // the server's fingerprint of all this; every post's answer carries the current one (X-Rev)
+
+	// on the team's list; an older worker says only who is off it, and everyone else is welcomed as before
+	boolean listed()
+	{
+		return onTeam == null ? !offTeam : onTeam;
+	}
 }
 
 /** A tile side, row, column or diagonal the team finished (Wants.finished). */

@@ -196,7 +196,7 @@ public class CabbingoPlugin extends Plugin
 		boardButton.own = img;
 	}
 
-	// The side panel: for an owner who turned it on, or a captain with a passcode (on Swing's thread)
+	// The side panel: for an owner who turned it on, or a captain with a code (on Swing's thread)
 	private void sidebar()
 	{
 		if (selfButton == null)

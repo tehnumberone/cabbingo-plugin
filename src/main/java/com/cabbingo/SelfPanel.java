@@ -81,7 +81,7 @@ import okhttp3.Response;
  * The side panel for a self-hosted bingo (Board canvas, row "Self-hosted bingo: side panel", v244). The start screen
  * lists the owner's bingos on their own worker (GET /self, owner passcode) with New bingo and a delete per bingo; a
  * bingo opens in the editor (Bingo, Tiles, Teams; Back returns to the list). A captain's Review tab, on the Team URL's
- * worker with the captain passcode, approves or denies the team's drops and adds proof by link for a player without
+ * worker with the captain code, approves or denies the team's drops and adds proof by link for a player without
  * the plugin (a phone). Looks like the Cabbingo site: its brown panels, texture, stone button and colours.
  * Only shown when the player turns it on, or has a captain code (CabbingoPlugin.sidebar). A captain of a bingo of the
  * site reviews and adds proof there too.
@@ -204,6 +204,12 @@ class SelfPanel extends PluginPanel
 	{
 		String id;
 		String title;
+
+		@Override
+		public String toString() // its line in a drop-down, which tells two with one title apart only as objects
+		{
+			return title;
+		}
 	}
 
 	static class Drop
@@ -228,6 +234,12 @@ class SelfPanel extends PluginPanel
 		Map<String, Integer> need; // each item's own number (a bingo of the site); null: count for all
 		Map<String, Integer> got;
 		boolean done;
+
+		@Override
+		public String toString() // as TileRef's
+		{
+			return title;
+		}
 	}
 
 	static class Review
@@ -915,17 +927,17 @@ class SelfPanel extends PluginPanel
 				else if (fits.size() > 1)
 				{
 					String key = d.id + ":" + d.items.get(i).name;
-					JComboBox<String> pick = new JComboBox<>();
+					JComboBox<Object> pick = new JComboBox<>();
 					style(pick);
 					pick.addItem("Pick a tile");
-					fits.forEach(f -> pick.addItem(f.title));
-					fits.stream().filter(f -> f.id.equals(picks.get(key))).findFirst().ifPresent(f -> pick.setSelectedItem(f.title));
+					fits.forEach(pick::addItem);
+					fits.stream().filter(f -> f.id.equals(picks.get(key))).findFirst().ifPresent(pick::setSelectedItem);
 					pick.addActionListener(e ->
 					{
-						int k = pick.getSelectedIndex();
-						if (k > 0)
+						Object on = pick.getSelectedItem();
+						if (on instanceof TileRef)
 						{
-							picks.put(key, fits.get(k - 1).id);
+							picks.put(key, ((TileRef) on).id);
 						}
 						else
 						{
@@ -1064,13 +1076,12 @@ class SelfPanel extends PluginPanel
 		});
 		top.add(cancel, BorderLayout.EAST);
 		body.add(top);
-		JComboBox<String> tiles = new JComboBox<>();
+		JComboBox<ProofTile> tiles = new JComboBox<>(takes.toArray(new ProofTile[0]));
 		style(tiles);
-		takes.forEach(t -> tiles.addItem(t.title));
-		tiles.setSelectedIndex(takes.indexOf(tile)); // (by its place: two tiles can share a title)
+		tiles.setSelectedItem(tile);
 		tiles.addActionListener(e ->
 		{
-			proofTile = takes.get(tiles.getSelectedIndex()).id;
+			proofTile = ((ProofTile) tiles.getSelectedItem()).id;
 			proofCounts.clear();
 			render();
 		});
@@ -1416,6 +1427,7 @@ class SelfPanel extends PluginPanel
 		Text to = saving ? saveStatus : status;
 		saving = false;
 		to.setForeground(RED);
+		to.putClientProperty("html.disable", null); // our own markup, so a long error wraps
 		to.setText("<html>" + message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</html>");
 		revalidate();
 	}
@@ -1486,6 +1498,7 @@ class SelfPanel extends PluginPanel
 
 	private static void style(JComboBox<?> c)
 	{
+		((JComponent) c.getRenderer()).putClientProperty("html.disable", true); // as Text
 		c.setBackground(EDGE);
 		c.setForeground(Color.WHITE);
 		c.setFont(FontManager.getRunescapeFont());
@@ -1672,7 +1685,8 @@ class SelfPanel extends PluginPanel
 	{
 		Text(String text, Color color)
 		{
-			super(text);
+			putClientProperty("html.disable", true); // a title is someone else's text: "<html><img ..." would load a picture
+			setText(text);
 			setForeground(color);
 			setFont(FontManager.getRunescapeFont());
 		}
