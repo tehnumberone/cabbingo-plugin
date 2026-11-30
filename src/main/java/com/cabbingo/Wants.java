@@ -11,6 +11,7 @@ class Wants
 {
 	long start;
 	long end;
+	boolean onTeam; // the logged-in player is on the team's list, before, during and after the bingo (Team.fetch sends the name)
 	boolean offTeam; // the bingo runs and the logged-in player is not on the team's list (Team.fetch sends the name)
 	String name; // the bingo's title
 	String mode; // the game mode; none (an older server) is Bingo
@@ -27,6 +28,7 @@ class Wants
 	// a self-hosted bingo's open XP tiles the plugin counts (none while TempleOSRS counts them, 2026-11-15)
 	List<Skilling.XpGoal> xp = new ArrayList<>();
 	BoardOverlay.Board board; // the in-game board; null for snakes and ladders or an older server (2026-11-12)
+	BoardOverlay.Board snakes; // the same of a snakes and ladders bingo: the team's square and rolls (2026-11-29)
 	String rev; // the server's fingerprint of all this; every post's answer carries the current one (X-Rev)
 }
 

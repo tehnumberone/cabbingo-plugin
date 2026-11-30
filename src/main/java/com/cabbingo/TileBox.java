@@ -62,7 +62,10 @@ class TileBox extends InfoBox
 		// the tile's main information, each line under a coloured label like Hunter Rumours' tooltip (user, 2026-11-21)
 		StringBuilder s = new StringBuilder();
 		line(s, "Tile", t.title == null ? "" : t.title);
-		line(s, "Points", BoardOverlay.number(t.points));
+		if (t.points > 0) // (none on a square of snakes and ladders)
+		{
+			line(s, "Points", BoardOverlay.number(t.points));
+		}
 		if (progress(t))
 		{
 			line(s, t.counts == null ? "Progress" : t.counts, BoardOverlay.number(t.have) + " / " + BoardOverlay.number(t.need));

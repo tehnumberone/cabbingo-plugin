@@ -42,7 +42,10 @@ class TilePanel extends OverlayPanel
 		}
 		panelComponent.getChildren().add(TitleComponent.builder().text(t.title == null ? "" : t.title).color(t.done ? GREEN : Color.ORANGE).build());
 		// yellow labels, white values, lists as bullets: the tile infobox's tooltip scheme (user, 2026-11-21)
-		line("Points:", BoardOverlay.number(t.points), LABEL);
+		if (t.points > 0) // (none on a square of snakes and ladders)
+		{
+			line("Points:", BoardOverlay.number(t.points), LABEL);
+		}
 		if (TileBox.progress(t))
 		{
 			line((t.counts == null ? "Progress" : t.counts) + ":", BoardOverlay.number(t.have) + " / " + BoardOverlay.number(t.need), LABEL);

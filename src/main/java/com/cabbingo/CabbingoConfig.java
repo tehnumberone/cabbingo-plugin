@@ -55,12 +55,12 @@ public interface CabbingoConfig extends Config
 		return false;
 	}
 
-	// a captain of a self-hosted bingo: the side panel's Review tab, on the Team URL's worker
+	// a captain: the side panel's Review tab, on the Team URL's worker (a self-hosted bingo's passcode, or the site's code)
 	@ConfigItem(
 		keyName = "captainPass",
 		position = 3,
-		name = "Captain passcode",
-		description = "Your team's captain passcode on a self-hosted bingo, to approve or deny your team's drops in the side panel",
+		name = "Captain code",
+		description = "Your team's captain code, from Drop setup on your bingo's Captains' board, to approve or deny your team's drops in the side panel",
 		secret = true,
 		warning = "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers"
 	)
@@ -392,6 +392,20 @@ public interface CabbingoConfig extends Config
 
 	@ConfigItem(keyName = "selfOwner", name = "", description = "", hidden = true, secret = true)
 	default String selfOwner()
+	{
+		return "";
+	}
+
+	// the end of the last bingo "Event ended!" was shown for
+	@ConfigItem(keyName = "ended", name = "", description = "", hidden = true)
+	default String ended()
+	{
+		return "";
+	}
+
+	// the Team URL and account (hashed) the chat said are set up right
+	@ConfigItem(keyName = "setUp", name = "", description = "", hidden = true)
+	default String setUp()
 	{
 		return "";
 	}

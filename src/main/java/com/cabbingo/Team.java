@@ -12,6 +12,8 @@ import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.Player;
 import net.runelite.client.callback.ClientThread;
+import net.runelite.client.config.ConfigManager;
+import net.runelite.client.util.Text;
 import okhttp3.CacheControl;
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -36,6 +38,7 @@ class Team
 	private final Client client;
 	private final ClientThread clientThread;
 	private final CabbingoConfig config;
+	private final ConfigManager configManager;
 	private final OkHttpClient http;
 	private final Gson gson;
 
@@ -61,8 +64,9 @@ class Team
 	private volatile String onTeam;
 
 	@Inject
-	Team(Client client, ClientThread clientThread, CabbingoConfig config, OkHttpClient http, Gson gson)
+	Team(Client client, ClientThread clientThread, CabbingoConfig config, ConfigManager configManager, OkHttpClient http, Gson gson)
 	{
+		this.configManager = configManager;
 		this.client = client;
 		this.clientThread = clientThread;
 		this.config = config;
@@ -209,6 +213,10 @@ class Team
 					{
 						wants = w;
 						onWants.accept(w);
+						if (w != null && w.onTeam && asked != null)
+						{
+							sayReady(w, asked);
+						}
 						// nothing this account does counts: said once a login
 						if (w != null && w.offTeam && !offTeamTold)
 						{
@@ -220,6 +228,21 @@ class Team
 				}
 			}
 		});
+	}
+
+	// Set up right, the Team URL and the account: said once for the two, also before the start (user, 2026-11-29)
+	private void sayReady(Wants w, String asked)
+	{
+		String key = Integer.toHexString(asked.hashCode());
+		long now = System.currentTimeMillis();
+		if (now > w.end || key.equals(config.setUp()) || client.getGameState() != GameState.LOGGED_IN)
+		{
+			return;
+		}
+		configManager.setConfiguration(CabbingoConfig.GROUP, "setUp", key);
+		String name = w.name == null || w.name.isEmpty() ? "your bingo" : Text.escapeJagex(w.name);
+		client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
+			"<col=007f00>Cabbingo: you are set up for " + name + ". Your drops, kills and XP count" + (now < w.start ? " once it starts." : ".") + "</col>", null);
 	}
 
 	/** Another team's board (a click on it in the window's Standings), handed to done on the client thread; null when there is none. */

@@ -40,6 +40,8 @@ class Popups
 	// The game's own popup (the collection log's "New item"): interface 660 over the game view, started by script 3343.
 	private static final int POPUP = InterfaceID.NOTIFICATION_DISPLAY;
 	private static final int POPUP_SCRIPT = 3343;
+	private static final int TITLE_WIDTH = 152; // the room its header has for text, once open (interface 660: 178 - 16 - 10)
+	private static final int NAME_MAX = 60; // three lines of its text: with the two under it as much as it holds
 	private static final String SEEN = "seen";
 
 	static class Popup
@@ -74,6 +76,7 @@ class Popups
 	private final Map<String, Long> poppedAt = new HashMap<>();
 	// Titles waiting for the game's popup, one at a time.
 	private final Queue<Popup> popups = new ConcurrentLinkedQueue<>();
+	private volatile boolean snakes; // the bingo is snakes and ladders: its tiles are squares
 	private long soundUntil; // client thread only
 	// our popup while it is open, and since when the next one waits (0: none waits)
 	private WidgetNode popupNode;
@@ -100,7 +103,12 @@ class Popups
 	/** Popups not shown yet come again at the next start. */
 	void stop()
 	{
-		unsee(popups.stream().map(p -> p.id).filter(Objects::nonNull).toArray(String[]::new), Long.MAX_VALUE);
+		String[] waiting = popups.stream().map(p -> p.id).filter(Objects::nonNull).toArray(String[]::new);
+		unsee(waiting, Long.MAX_VALUE);
+		if (Arrays.asList(waiting).contains("ended"))
+		{
+			configManager.unsetConfiguration(CabbingoConfig.GROUP, "ended");
+		}
 		synchronized (this)
 		{
 			finishedSeen = null;
@@ -119,16 +127,42 @@ class Popups
 	}
 
 	// The first login after a bingo starts: a welcome. Only when logged in, or the welcome could go to a login nobody sees.
+	// Only for a player on the team's list: to anyone else it would promise what does not count (user, 2026-11-29).
 	void welcome(Wants w)
 	{
+		snakes = "Snakes and ladders".equals(w.mode);
+		if (!w.onTeam)
+		{
+			return;
+		}
 		long now = System.currentTimeMillis();
 		String start = String.valueOf(w.start);
 		if (client.getGameState() == GameState.LOGGED_IN && now >= w.start && now <= w.end && !start.equals(config.welcomed()))
 		{
 			String name = w.name == null || w.name.isEmpty() ? "Your bingo" : w.name;
 			String mode = w.mode == null || w.mode.isEmpty() ? "Bingo" : w.mode;
+			if (name.length() > NAME_MAX)
+			{
+				name = name.substring(0, NAME_MAX - 3).trim() + "...";
+			}
 			popups.add(new Popup(Text.escapeJagex(name), "<col=ffffff>" + Text.escapeJagex(mode) + "</col> has started.<br>Good luck and enjoy!", null, false, null));
 			configManager.setConfiguration(CabbingoConfig.GROUP, "welcomed", start);
+		}
+	}
+
+	/** The bingo's time ran out: said once, in the day after its end, unless the team finished before. Every tick. */
+	void ended(Wants w)
+	{
+		long now = System.currentTimeMillis();
+		if (w == null || !w.onTeam || now < w.end || now > w.end + 24 * Team.HOUR || client.getGameState() != GameState.LOGGED_IN
+			|| String.valueOf(w.end).equals(config.ended()))
+		{
+			return;
+		}
+		configManager.setConfiguration(CabbingoConfig.GROUP, "ended", String.valueOf(w.end));
+		if (w.finished.stream().noneMatch(f -> !f.wait && isAll(f.id)))
+		{
+			popups.add(new Popup("Event ended!", "Thanks for playing!", "<col=ef1020>Event ended!</col> Thanks for playing!", false, "ended"));
 		}
 	}
 
@@ -138,7 +172,7 @@ class Popups
 	synchronized void finished(List<Finished> finished)
 	{
 		Set<String> ids = new HashSet<>();
-		// the board's last tile: "Bingo completed!" with the team's total after the tile, no row/column/diagonal popups
+		// the board's last tile: "Bingo finished!" after the tile, with the team's total in chat, no row/column/diagonal popups
 		// (user, 2026-11-15)
 		boolean full = finishedSeen != null && !finishedSeen.contains("bingo") && finished.stream().anyMatch(f -> f.id.equals("bingo"));
 		if (full)
@@ -153,20 +187,32 @@ class Popups
 				if (full)
 				{
 					String total = f.points + (f.points == 1 ? " point" : " points");
-					popups.add(new Popup("Bingo completed!", "Total points: <col=ffffff>" + f.points + "</col>",
-						"<col=ef1020>Bingo completed!</col> Total points: " + total, false, f.id));
+					popups.add(new Popup("Bingo finished!", "You completed all the tiles!",
+						"<col=ef1020>Bingo finished!</col> You completed all the tiles! Total points: " + total, false, f.id));
+					poppedAt.put(f.id, System.currentTimeMillis());
+				}
+				continue;
+			}
+			if (f.id.equals("snakes"))
+			{
+				// the team reached End (user, 2026-11-29)
+				if (finishedSeen != null && !finishedSeen.contains(f.id))
+				{
+					popups.add(new Popup("Snakes and ladders finished!", "You reached the finish line!",
+						"<col=ef1020>Snakes and ladders finished!</col> You reached the finish line!", false, f.id));
 					poppedAt.put(f.id, System.currentTimeMillis());
 				}
 				continue;
 			}
 			if (finishedSeen != null && !finishedSeen.contains(f.id) && !(full && isLine(f.id)))
 			{
-				String kind = f.id.startsWith("row:") ? "Row" : f.id.startsWith("col:") ? "Column" : f.id.startsWith("diag:") ? "Diagonal" : "Tile";
+				String kind = f.id.startsWith("row:") ? "Row" : f.id.startsWith("col:") ? "Column" : f.id.startsWith("diag:") ? "Diagonal" : snakes ? "Square" : "Tile";
 				String name = Text.escapeJagex(f.title);
-				String text = kind + " completed: <col=ffffff>" + name + "</col><br>"
-					+ (f.wait ? "Points on approval: " : "Points earned: ") + "<col=ffffff>" + f.points + "</col>";
-				String chat = "<col=ef1020>" + name + "</col> completed (" + f.points + (f.points == 1 ? " point" : " points")
-					+ (f.wait ? " once approved" : "") + ")"
+				// a square of snakes and ladders has no points (user, 2026-11-29)
+				String text = kind + " completed: <col=ffffff>" + name + "</col>"
+					+ (snakes ? (f.wait ? "<br>Needs approval" : "") : "<br>" + (f.wait ? "Points on approval: " : "Points earned: ") + "<col=ffffff>" + f.points + "</col>");
+				String chat = "<col=ef1020>" + name + "</col> completed"
+					+ (snakes ? (f.wait ? " (once approved)" : "") : " (" + f.points + (f.points == 1 ? " point" : " points") + (f.wait ? " once approved" : "") + ")")
 					+ (f.description == null || f.description.isBlank() ? "" : ": " + Text.escapeJagex(f.description.replaceAll("\\s+", " ").trim()));
 				popups.add(new Popup(kind + " Complete!", text, chat, f.id.endsWith(":flip"), f.id));
 				poppedAt.put(f.id, System.currentTimeMillis());
@@ -174,7 +220,7 @@ class Popups
 		}
 		// the welcome first, then tiles, then rows, then columns, queued ones too (user, 2026-11-03)
 		List<Popup> queued = new ArrayList<>(popups);
-		queued.sort(Comparator.comparingInt(p -> p.id == null ? 0 : p.id.startsWith("row:") ? 2 : p.id.startsWith("col:") ? 3 : p.id.startsWith("diag:") ? 4 : p.id.equals("bingo") ? 5 : 1));
+		queued.sort(Comparator.comparingInt(p -> p.id == null ? 0 : p.id.startsWith("row:") ? 2 : p.id.startsWith("col:") ? 3 : p.id.startsWith("diag:") ? 4 : isAll(p.id) ? 5 : p.id.equals("ended") ? 6 : 1));
 		popups.clear();
 		popups.addAll(queued);
 		log.debug("Cabbingo: finished {}, seen before {}", ids, finishedSeen);
@@ -183,6 +229,12 @@ class Popups
 			configManager.setConfiguration(CabbingoConfig.GROUP, SEEN, String.join(",", ids));
 		}
 		finishedSeen = ids;
+	}
+
+	// the whole bingo: every tile done, or End reached
+	private static boolean isAll(String id)
+	{
+		return id.equals("bingo") || id.equals("snakes");
 	}
 
 	private static boolean isLine(String id)
@@ -235,7 +287,10 @@ class Popups
 			: InterfaceID.ToplevelOsrsStretch.NOTIFICATIONS;
 		WidgetNode node = client.openInterface(parent, POPUP, WidgetModalMode.MODAL_CLICKTHROUGH);
 		Widget popup = client.getWidget(InterfaceID.NotificationDisplay.CONTAINER);
-		client.runScript(POPUP_SCRIPT, next.title, next.text, -1);
+		// a title too wide for the header goes over the text, where it wraps (user, 2026-11-29)
+		Widget head = client.getWidget(InterfaceID.NotificationDisplay.TITLE_TEXT);
+		boolean wide = head != null && head.getFont() != null && head.getFont().getTextWidth(next.title) > TITLE_WIDTH;
+		client.runScript(POPUP_SCRIPT, wide ? "Cabbingo" : next.title, wide ? "<col=ffffff>" + next.title + "</col><br>" + next.text : next.text, -1);
 		if (next.chat != null)
 		{
 			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", next.chat, null);

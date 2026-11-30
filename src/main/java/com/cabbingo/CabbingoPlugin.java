@@ -271,7 +271,7 @@ public class CabbingoPlugin extends Plugin
 	{
 		long now = System.currentTimeMillis();
 		boolean on = w != null && client.getGameState() == GameState.LOGGED_IN && now >= w.start && now <= w.end + 24 * Team.HOUR;
-		boardOverlay.show(on ? w.board : null, w == null ? null : w.name, w == null ? 0 : w.end, w == null ? null : w.finished);
+		boardOverlay.show(!on ? null : w.snakes != null ? w.snakes : w.board, w == null ? null : w.name, w == null ? 0 : w.end, w == null ? null : w.finished);
 	}
 
 	@Subscribe
@@ -340,7 +340,10 @@ public class CabbingoPlugin extends Plugin
 		MenuEntry[] entries = client.getMenu().getMenuEntries();
 		if (boardOverlay.covers(mouse.getX(), mouse.getY()))
 		{
-			menuEntry(boardOverlay.details() ? "Hide details" : "Show details", boardOverlay::toggleDetails);
+			if (!boardOverlay.snakes()) // all column, nothing to hide
+			{
+				menuEntry(boardOverlay.details() ? "Hide details" : "Show details", boardOverlay::toggleDetails);
+			}
 			// a tile under the mouse: pin it, so the tile text panel and infobox follow it alone (user, 2026-11-24)
 			String id = boardOverlay.tileIdAt(mouse.getX(), mouse.getY());
 			if (id != null && (config.tilePanel() || config.tileInfoBox()))
@@ -400,6 +403,7 @@ public class CabbingoPlugin extends Plugin
 	public void onGameTick(GameTick e)
 	{
 		popups.tick();
+		popups.ended(team.wants());
 		if (team.inBingo())
 		{
 			team.openPush();

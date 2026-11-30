@@ -40,6 +40,24 @@ public class BoardOverlayTest
 		assertEquals("7s", BoardOverlay.left(7_500));
 	}
 
+	@Test
+	public void readsASnakesAndLaddersBoard()
+	{
+		String json = "{\"board\":null,\"snakes\":{\"snakes\":true,\"size\":1,\"square\":10,\"squares\":20,\"tiles\":[{\"id\":\"a\",\"title\":\"Whip\"}],"
+			+ "\"moves\":[{\"roll\":4,\"from\":0,\"landed\":4,\"to\":10}],\"teams\":[{\"id\":\"t\",\"name\":\"A\",\"points\":10,\"where\":\"Square 10\",\"own\":true}]}}";
+		Wants w = new Gson().fromJson(json, Wants.class);
+		assertTrue(w.board == null && w.snakes.snakes && w.snakes.square == 10 && w.snakes.bonus.isEmpty());
+		assertEquals("Square 10", w.snakes.teams.get(0).where);
+		BoardOverlay.Move m = w.snakes.moves.get(0);
+		assertEquals("Start to 4, ladder to 10", BoardOverlay.moved(m, 20));
+		m.from = 18;
+		m.landed = 19;
+		m.to = 3;
+		assertEquals("18 to 19, snake to 3", BoardOverlay.moved(m, 20));
+		m.landed = m.to = 21;
+		assertEquals("18 to End", BoardOverlay.moved(m, 20));
+	}
+
 	// a kill shown on the board before the server has it: 5 minutes, or until TempleOSRS has it for a TempleOSRS tile
 	@Test
 	public void templeCountsOutliveTheFiveMinutes()

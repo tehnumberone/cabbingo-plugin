@@ -33,7 +33,7 @@ You can also run a bingo without the Cabbingo website. The bingo then lives on y
 1. Put the worker online with the guide in [tehnumberone/cabbingo-worker](https://github.com/tehnumberone/cabbingo-worker). It takes about 15 minutes and needs no coding.
 2. In the plugin settings, tick **Self-hosted bingo panel**. A Cabbingo button shows up in the sidebar.
 3. In that panel, paste your worker URL and owner passcode, then press **New bingo**. Set the name, board size, dates, tiles and teams, and press **Create bingo**.
-4. Each team gets a **Team URL** for its players and a **Captain passcode** for its captain. Players paste the Team URL into the **Team URL** setting. Captains paste the passcode into **Captain passcode** to approve or deny their team's drops in the panel's **Review** tab.
+4. Each team gets a **Team URL** for its players and a **Captain code** for its captain. Players paste the Team URL into the **Team URL** setting. Captains paste the code into **Captain code** to approve or deny their team's drops in the panel's **Review** tab.
 
 Kill count, skilling and XP tiles count by themselves. Drop tiles wait for a captain's approval.
 
@@ -50,7 +50,7 @@ Kill count, skilling and XP tiles count by themselves. Drop tiles wait for a cap
 |---|---|
 | Team URL | Your team's URL from Drop setup on the Captains' board. |
 | Self-hosted bingo panel | Shows the side panel to make a bingo on your own worker. |
-| Captain passcode | Your team's captain passcode on a self-hosted bingo. Shows the Review tab in the side panel. |
+| Captain code | Your team's captain code, from Drop setup on your bingo's Captains' board (or from the owner of a self-hosted bingo). Shows the Review tab in the side panel, where you approve or deny your team's drops. |
 | Update TempleOSRS on logout | Off by default. Asks TempleOSRS to update your XP when you log out during a bingo, for XP and kill count tiles. |
 
 ### Sounds

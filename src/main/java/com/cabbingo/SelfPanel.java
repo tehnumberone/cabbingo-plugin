@@ -83,7 +83,8 @@ import okhttp3.Response;
  * bingo opens in the editor (Bingo, Tiles, Teams; Back returns to the list). A captain's Review tab, on the Team URL's
  * worker with the captain passcode, approves or denies the team's drops and adds proof by link for a player without
  * the plugin (a phone). Looks like the Cabbingo site: its brown panels, texture, stone button and colours.
- * Only shown when the player turns it on, or has a captain passcode (CabbingoPlugin.sidebar).
+ * Only shown when the player turns it on, or has a captain code (CabbingoPlugin.sidebar). A captain of a bingo of the
+ * site reviews and adds proof there too.
  */
 @Slf4j
 class SelfPanel extends PluginPanel
@@ -221,9 +222,10 @@ class SelfPanel extends PluginPanel
 	{
 		String id;
 		String title;
-		String type;
+		String type; // how it counts; null: no proof goes on it, it only names the Reviewed rows
 		List<String> items;
 		int count;
+		Map<String, Integer> need; // each item's own number (a bingo of the site); null: count for all
 		Map<String, Integer> got;
 		boolean done;
 	}
@@ -594,7 +596,7 @@ class SelfPanel extends PluginPanel
 			card.add(name);
 			card.add(new Text("Team URL", ORANGE));
 			card.add(copyRow(worker() + "/plugin/" + l.key));
-			card.add(new Text("Captain passcode", ORANGE));
+			card.add(new Text("Captain code", ORANGE));
 			card.add(copyRow(l.passcode));
 			body.add(card);
 		}
@@ -873,14 +875,15 @@ class SelfPanel extends PluginPanel
 		top.add(bold(r.team, GOLD), BorderLayout.WEST);
 		top.add(new Text(r.pending.size() + " waiting", ORANGE), BorderLayout.EAST);
 		body.add(top);
-		if (r.tiles != null && !r.tiles.isEmpty())
+		List<ProofTile> takes = proofTiles(r);
+		if (!takes.isEmpty())
 		{
 			Btn proof = new Btn("Add proof", GOLD, SURFACE, EDGE_HI);
 			proof.setPreferredSize(new Dimension(0, 32));
 			proof.addActionListener(e ->
 			{
 				proofOpen = true;
-				ProofTile first = r.tiles.stream().filter(t -> !t.done).findFirst().orElse(r.tiles.get(0));
+				ProofTile first = takes.stream().filter(t -> !t.done).findFirst().orElse(takes.get(0));
 				proofTile = first.id;
 				proofPlayer = r.players == null || r.players.isEmpty() ? null : r.players.get(0);
 				proofLink = "";
@@ -1031,11 +1034,18 @@ class SelfPanel extends PluginPanel
 		});
 	}
 
+	// The tiles a proof goes on
+	private static List<ProofTile> proofTiles(Review r)
+	{
+		return r == null || r.tiles == null ? List.of() : r.tiles.stream().filter(t -> t.type != null).collect(Collectors.toList());
+	}
+
 	// A captain's proof for a player without the plugin: the tile, the player, a screenshot link and what it shows
 	private void proofView()
 	{
 		Review r = review;
-		ProofTile tile = r == null || r.tiles == null ? null : r.tiles.stream().filter(t -> t.id.equals(proofTile)).findFirst().orElse(null);
+		List<ProofTile> takes = proofTiles(r);
+		ProofTile tile = takes.stream().filter(t -> t.id.equals(proofTile)).findFirst().orElse(null);
 		if (tile == null)
 		{
 			proofOpen = false;
@@ -1056,11 +1066,11 @@ class SelfPanel extends PluginPanel
 		body.add(top);
 		JComboBox<String> tiles = new JComboBox<>();
 		style(tiles);
-		r.tiles.forEach(t -> tiles.addItem(t.title));
-		tiles.setSelectedItem(tile.title);
+		takes.forEach(t -> tiles.addItem(t.title));
+		tiles.setSelectedIndex(takes.indexOf(tile)); // (by its place: two tiles can share a title)
 		tiles.addActionListener(e ->
 		{
-			proofTile = r.tiles.get(tiles.getSelectedIndex()).id;
+			proofTile = takes.get(tiles.getSelectedIndex()).id;
 			proofCounts.clear();
 			render();
 		});
@@ -1080,7 +1090,7 @@ class SelfPanel extends PluginPanel
 		{
 			proofCounts.putIfAbsent(item, items.size() == 1 ? 1 : 0);
 			JPanel card = card();
-			Text name = new Text(TOTAL.equals(item) ? "Kills" : GAINED.equals(item) ? "XP" : item, Color.WHITE);
+			Text name = new Text(TOTAL.equals(item) ? total(tile.type) : GAINED.equals(item) ? "XP" : item, Color.WHITE);
 			Integer id = itemIds.get(item.toLowerCase(Locale.ROOT));
 			if (id != null)
 			{
@@ -1090,7 +1100,8 @@ class SelfPanel extends PluginPanel
 			JPanel line = new JPanel(new BorderLayout(4, 0));
 			line.setOpaque(false);
 			int got = tile.got == null ? 0 : tile.got.getOrDefault(item, 0);
-			line.add(new Text("Has " + got + " / " + tile.count, TAN), BorderLayout.CENTER);
+			Integer need = tile.need == null ? Integer.valueOf(tile.count) : tile.need.get(item);
+			line.add(new Text("Has " + got + (need == null ? "" : " / " + need), TAN), BorderLayout.CENTER);
 			JPanel step = new JPanel(new BorderLayout(4, 0));
 			step.setOpaque(false);
 			JTextField n = number(proofCounts.get(item), v -> proofCounts.put(item, Math.max(0, v)));
@@ -1114,6 +1125,12 @@ class SelfPanel extends PluginPanel
 		Btn add = main("Add proof");
 		add.addActionListener(e -> addProof(tile));
 		body.add(add);
+	}
+
+	// What a tile's one count is of
+	private static String total(String type)
+	{
+		return "kc".equals(type) ? "Kills" : "value".equals(type) ? "GP" : "tick".equals(type) ? "Done" : "Amount";
 	}
 
 	private void addProof(ProofTile tile)
