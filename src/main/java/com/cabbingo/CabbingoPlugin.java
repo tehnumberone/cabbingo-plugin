@@ -217,6 +217,11 @@ public class CabbingoPlugin extends Plugin
 			selfShown = on;
 		}
 		selfPanel.render();
+		// a click on the panel's icon opens it before the settings field saves its code: ask again with the new one
+		if (selfPanel.isShowing())
+		{
+			selfPanel.onActivate();
+		}
 	}
 
 	@Override
