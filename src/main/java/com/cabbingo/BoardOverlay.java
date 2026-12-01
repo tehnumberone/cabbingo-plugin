@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +38,7 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.swing.SwingUtilities;
 import net.runelite.api.Client;
+import net.runelite.api.Player;
 import net.runelite.api.SpritePixels;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.ItemID;
@@ -95,6 +97,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		int square;
 		int squares;
 		List<Move> moves = new ArrayList<>(); // the team's rolls, newest first
+		Set<String> rollers = new HashSet<>(); // the players who may roll for the team (SelfPanel.rsn); none from an older server
 		List<SnakesRoad.Jump> jumps = new ArrayList<>(); // the snakes and ladders; none from an older server
 		List<Tile> path = new ArrayList<>(); // every square (without a title on one without a task); none from an older server
 	}
@@ -275,6 +278,31 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private int picked = -1;
 	private volatile int looked; // snakes and ladders: the square whose details show for the shown team's own, by a click; 0 for none
 	private Rectangle square; // the own square's picture as last drawn (window coordinates), clicked as a grid tile is; null for none
+	private Rectangle rollAt; // the Roll button as last drawn (window coordinates), while it can be pressed
+	private volatile long rolling; // when the player pressed Roll (ms), until the roll is here; 0 for none
+	private volatile String rollError; // why the last press did not roll; null for none
+	private volatile Walk walk; // the team's last roll, as it plays; null for none
+	private volatile boolean roller; // the logged-in player may roll for the team while the bingo runs (tick)
+	private static final long TUMBLE = 1100, ROLL_FOR = 15_000, STRIP_FOR = 5_000;
+	private static final int[] FACES = {2, 6, 1, 4, 3, 5, 2, 6, 4, 1};
+	private static final Color ROLL_TOP = new Color(0x16a12a), ROLL_FILL = new Color(0x0a801a), ROLL_EDGE = new Color(0x4fd15f);
+
+	/** A roll that plays: the pawn's walk from start to end (ms) over the board as it was before. */
+	private static class Walk
+	{
+		final Board before;
+		final Move move;
+		final long start, end;
+
+		Walk(Board before, Move move, long start)
+		{
+			this.before = before;
+			this.move = move;
+			this.start = start;
+			end = start + SnakesRoad.walkMs(move.from, move.landed, move.to);
+		}
+	}
+
 	private Grab grab = Grab.NONE;
 	private java.awt.Point grabAt; // the mouse at the press
 	private Rectangle grabBounds; // the window at the press
@@ -373,6 +401,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			picked = -1; // the team moved on: its new square is not the picked one (a pin or follow goes with the old one, below)
 			looked = 0;
 		}
+		play(this.board, board);
 		this.board = board;
 		fetched.clear(); // other teams' boards are as fresh as the own one: asked again after each of its fetches
 		if (board == null)
@@ -407,6 +436,104 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		}
 	}
 
+	// A new roll plays (the die of who pressed Roll, then everyone's walk); one that was undone meanwhile stops
+	private void play(Board old, Board now)
+	{
+		Move m = rolled(old, now);
+		long time = System.currentTimeMillis();
+		if (m != null)
+		{
+			walk = new Walk(old, m, Math.max(rolling == 0 ? 0 : rolling + TUMBLE, time) + 500);
+			rolling = 0;
+			rollError = null;
+			return;
+		}
+		Walk w = walk;
+		Move top = now == null || now.moves.isEmpty() ? null : now.moves.get(0);
+		if (w != null && (top == null || top.roll != w.move.roll || top.from != w.move.from || top.landed != w.move.landed))
+		{
+			walk = null;
+		}
+		if (now == null || old != null && now.square != old.square)
+		{
+			rolling = 0;
+			rollError = null;
+		}
+	}
+
+	// The roll one board has over the one before it; null for none, or for more than one (then nothing plays)
+	// ponytail: the server sends the newest 100 rolls, so from the 101st on a roll back to the same square does not play
+	static Move rolled(Board old, Board now)
+	{
+		if (old == null || now == null || !old.snakes || !now.snakes || now.moves.isEmpty())
+		{
+			return null;
+		}
+		Move m = now.moves.get(0);
+		boolean more = now.moves.size() == old.moves.size() + 1 || now.moves.size() >= 100 && now.square != old.square;
+		return more && old.squares == now.squares && m.from == old.square && m.to == now.square ? m : null;
+	}
+
+	/** Every game tick, before Popups.roll. */
+	void tick()
+	{
+		Board b = board;
+		Player p = client.getLocalPlayer();
+		String name = p == null ? null : Team.name(p.getName());
+		roller = b != null && name != null && System.currentTimeMillis() < end && b.rollers.contains(SelfPanel.rsn(name));
+	}
+
+	// On Start, or on a done square
+	private static boolean ready(Board b)
+	{
+		return b.square == 0 || b.square <= b.squares && !b.tiles.isEmpty() && b.tiles.get(0).done;
+	}
+
+	/** What the player may roll from: a key of the roll and the square's side id ("3:id", "0:" on Start); done: once it is done. */
+	String rollFrom(boolean done)
+	{
+		Board b = board;
+		return mayRoll(b, done) ? b.moves.size() + ":" + squareId(b) : null;
+	}
+
+	private boolean mayRoll(Board b, boolean done)
+	{
+		return b != null && b.snakes && roller && walking() == null && (ready(b) || !done);
+	}
+
+	/** A snake or ladder starts on the team's square (it has a task, or nobody stood there): the team goes along once it is done. */
+	boolean climbs()
+	{
+		Board b = board;
+		return b != null && b.snakes && b.jumps.stream().anyMatch(j -> j.from == b.square);
+	}
+
+	/** Roll can be pressed: the board button shows a die. */
+	boolean canRoll()
+	{
+		return System.currentTimeMillis() - rolling >= ROLL_FOR && mayRoll(board, true);
+	}
+
+	// The team's pawn walks, or is about to: the window still shows the board before the roll
+	private Walk walking()
+	{
+		Walk w = walk;
+		return w != null && System.currentTimeMillis() < w.end ? w : null;
+	}
+
+	private void pressRoll()
+	{
+		rollError = null;
+		rollAt = null; // (one press, one roll)
+		walk = null;
+		rolling = System.currentTimeMillis();
+		clientThread.invoke(() -> team.roll(error ->
+		{
+			rollError = error;
+			rolling = 0;
+		}));
+	}
+
 	// a source of the followed tile is on, and the text panel or the infobox shows it (both off: nothing is followed)
 	private boolean following(boolean source)
 	{
@@ -417,7 +544,8 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 	private Board shown()
 	{
 		Board o = other;
-		return viewing != null && o != null ? o : board;
+		Walk w = walking();
+		return viewing != null && o != null ? o : w != null ? w.before : board;
 	}
 
 	// A click on a team in Standings: shows its board; on the own team, or the one shown, back to the own board
@@ -990,6 +1118,7 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		heads.clear();
 		rows.clear();
 		square = null;
+		rollAt = null;
 		column = details ? new Rectangle(sx, sy, sideW, bottom - sy) : null;
 		bar = null;
 		if (details)
@@ -1139,10 +1268,76 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		if (b.tiles.isEmpty())
 		{
 			// Start and Finished have no square (user, 2026-11-29)
-			return paragraph(g, b.square > b.squares ? (team == null || team.own ? "You" : team.name) + " reached the finish line!" : "No rolls yet", sx + 8, ly + 2, sw - 16, false);
+			ly = paragraph(g, b.square > b.squares ? (team == null || team.own ? "You" : team.name) + " reached the finish line!" : "No rolls yet", sx + 8, ly + 2, sw - 16, false);
+			return rollLines(g, b, sx, ly, sw);
 		}
 		square = new Rectangle(sx + 8, ly + 2, SQUARE, SQUARE);
-		return tileDetails(g, b.tiles.get(0), sx, ly, sw, 0, true);
+		return rollLines(g, b, sx, tileDetails(g, b.tiles.get(0), sx, ly, sw, 0, true), sw);
+	}
+
+	// Under the own team's square, for who may roll: the roll that plays (the die first, for who pressed), else the Roll button
+	private int rollLines(Graphics2D g, Board b, int sx, int ly, int sw)
+	{
+		if (b == other || !roller)
+		{
+			return ly;
+		}
+		long now = System.currentTimeMillis();
+		Walk w = walk;
+		boolean tumbles = w != null ? now < w.start - 500 : now - rolling < ROLL_FOR;
+		Rectangle at = new Rectangle(sx + 3, ly + 4, sw - 6, 30);
+		if (tumbles || w != null && now < w.end + (ready(b) ? 0 : STRIP_FOR))
+		{
+			g.setColor(head);
+			g.fillRect(at.x, at.y, at.width, at.height);
+			edge(g, at.x, at.y, at.width, at.height);
+			SnakesRoad.die(g, at.x + 8, at.y + 3, 24, tumbles ? FACES[(int) (now / 100 % FACES.length)] : w.move.roll);
+			if (tumbles)
+			{
+				g.setFont(FontManager.getRunescapeBoldFont());
+				text(g, "Rolling...", at.x + 42, at.y + 21, CREAM);
+			}
+			else
+			{
+				moveChips(g, b, w.move, at.x + 42, at.y + 6);
+			}
+			return ly + 37;
+		}
+		if (b.square > b.squares)
+		{
+			return ly;
+		}
+		boolean on = ready(b);
+		at = new Rectangle(sx + 3, ly + 5, sw - 6, 28);
+		g.setColor(on ? ROLL_FILL : head);
+		g.fillRect(at.x, at.y, at.width, at.height);
+		if (on)
+		{
+			rollAt = at;
+			g.setColor(ROLL_TOP);
+			g.fillRect(at.x, at.y, at.width, 9);
+		}
+		edge(g, at.x, at.y, at.width, at.height);
+		if (on)
+		{
+			g.setColor(ROLL_EDGE);
+			g.drawRect(at.x + 1, at.y + 1, at.width - 3, at.height - 3);
+		}
+		g.setFont(FontManager.getRunescapeBoldFont());
+		text(g, "Roll", at.x + (at.width - g.getFontMetrics().stringWidth("Roll")) / 2, at.y + 20, on ? Color.WHITE : DIM);
+		ly += 37;
+		String error = rollError;
+		if (error != null)
+		{
+			g.setFont(FontManager.getRunescapeFont());
+			for (String line : lines(g.getFontMetrics(), error, sw - 16))
+			{
+				text(g, line, sx + 8, ly + 14, RED);
+				ly += 17;
+			}
+			ly += 2;
+		}
+		return ly;
 	}
 
 	// A tile's or square's details: its picture, title and count as a bar, then its lines (status: with its Status)
@@ -1201,30 +1396,36 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 			// ponytail: numbered from the rolls sent (the newest 100), so a team past 100 rolls starts over at 1
 			text(g, (b.moves.size() - i) + ".", sx + 8, ly + 18, ORANGE);
 			SnakesRoad.die(g, sx + 30, ly + 2, 22, m.roll);
-			int cx = chip(g, m.from, b.squares, sx + 60, ly + 4, null) + 4;
-			g.setColor(CREAM);
-			g.setStroke(new BasicStroke(1.6f));
-			g.drawLine(cx, ly + 13, cx + 8, ly + 13);
-			g.drawPolyline(new int[]{cx + 5, cx + 8, cx + 5}, new int[]{ly + 10, ly + 13, ly + 16}, 3);
-			g.setStroke(new BasicStroke(1));
-			cx = chip(g, m.landed, b.squares, cx + 14, ly + 4, null) + 5;
-			if (m.to != m.landed)
-			{
-				if (m.to > m.landed)
-				{
-					SnakesRoad.ladderIcon(g, cx, ly + 4);
-				}
-				else
-				{
-					SnakesRoad.snakeIcon(g, cx, ly + 4);
-				}
-				chip(g, m.to, b.squares, cx + 22, ly + 4, m.to > m.landed ? UP : DOWN);
-			}
+			moveChips(g, b, m, sx + 60, ly + 4);
 			g.setColor(new Color(0, 0, 0, 60));
 			g.drawLine(sx + 6, ly + 26, sx + sw - 6, ly + 26);
 			ly += 27;
 		}
 		return ly;
+	}
+
+	// From where a roll went to where, and the snake or ladder there with where it led
+	private static void moveChips(Graphics2D g, Board b, Move m, int cx, int cy)
+	{
+		cx = chip(g, m.from, b.squares, cx, cy, null) + 4;
+		g.setColor(CREAM);
+		g.setStroke(new BasicStroke(1.6f));
+		g.drawLine(cx, cy + 9, cx + 8, cy + 9);
+		g.drawPolyline(new int[]{cx + 5, cx + 8, cx + 5}, new int[]{cy + 6, cy + 9, cy + 12}, 3);
+		g.setStroke(new BasicStroke(1));
+		cx = chip(g, m.landed, b.squares, cx + 14, cy, null) + 5;
+		if (m.to != m.landed)
+		{
+			if (m.to > m.landed)
+			{
+				SnakesRoad.ladderIcon(g, cx, cy);
+			}
+			else
+			{
+				SnakesRoad.snakeIcon(g, cx, cy);
+			}
+			chip(g, m.to, b.squares, cx + 22, cy, m.to > m.landed ? UP : DOWN);
+		}
 	}
 
 	// A small square of the road with its number, "Start" or "End", edged in a colour; returns its right edge
@@ -1284,13 +1485,24 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		{
 			on.computeIfAbsent(clamp((int) s.points, 0, b.squares + 1), k -> new ArrayList<>()).add(s);
 		}
+		Walk w = walking();
+		boolean walks = w != null && b == w.before;
 		on.forEach((n, list) ->
 		{
 			for (int i = list.size() - 1; i >= 0; i--)
 			{
-				r.drawPawn(g, rx, ry, n, i, list.size(), pawn(b, list.get(i)));
+				if (!walks || !list.get(i).own)
+				{
+					r.drawPawn(g, rx, ry, n, i, list.size(), pawn(b, list.get(i)));
+				}
 			}
 		});
+		if (walks)
+		{
+			// the walking team's pawn over the others
+			b.teams.stream().filter(s -> s.own).findFirst().ifPresent(s ->
+				r.drawWalk(g, rx, ry, w.move.from, w.move.landed, w.move.to, Math.max(0, System.currentTimeMillis() - w.start), pawn(b, s)));
+		}
 		edge(g, rx, ry, r.width, r.height);
 	}
 
@@ -2137,6 +2349,12 @@ class BoardOverlay extends Overlay implements MouseListener, MouseWheelListener,
 		if (at == Grab.NONE && row != null)
 		{
 			view(row);
+			return e;
+		}
+		Rectangle roll = rollAt; // (the renderer sets it anew each frame)
+		if (at == Grab.NONE && roll != null && column != null && column.contains(lx, ly) && roll.contains(lx, ly))
+		{
+			pressRoll();
 			return e;
 		}
 		if (at == Grab.NONE && head != null)

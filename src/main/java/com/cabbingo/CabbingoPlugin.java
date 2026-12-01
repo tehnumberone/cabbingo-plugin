@@ -386,6 +386,7 @@ public class CabbingoPlugin extends Plugin
 		{
 			team.offTeamTold = false; // (not at LOGGED_IN: that comes after every loading screen too)
 			team.nameSent = false;
+			popups.login();
 		}
 		else if (e.getGameState() == GameState.LOGIN_SCREEN || e.getGameState() == GameState.HOPPING)
 		{
@@ -404,6 +405,8 @@ public class CabbingoPlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick e)
 	{
+		boardOverlay.tick();
+		popups.roll(); // (before the next popup opens: it may take one back)
 		popups.tick();
 		popups.ended(team.wants());
 		if (team.inBingo())

@@ -1178,7 +1178,7 @@ class SelfPanel extends PluginPanel
 	}
 
 	// RuneScape names compare without case, and with "_" and "-" as a space (rsnKey in models/bingo.ts)
-	private static String rsn(String name)
+	static String rsn(String name)
 	{
 		return name.trim().toLowerCase(Locale.ROOT).replaceAll("[_-]", " ");
 	}

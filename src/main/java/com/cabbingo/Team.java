@@ -1,7 +1,10 @@
 package com.cabbingo;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import java.io.IOException;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import javax.inject.Inject;
@@ -20,6 +23,7 @@ import okhttp3.Callback;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import okhttp3.Response;
 import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
@@ -279,6 +283,48 @@ class Team
 					log.debug("Cabbingo: bad board of team {}", teamId, e);
 					clientThread.invoke(() -> done.accept(null));
 				}
+			}
+		});
+	}
+
+	/** Rolls the dice for the team (snakes and ladders); refused gets why not, on any thread. Called on the client thread. */
+	void roll(Consumer<String> refused)
+	{
+		HttpUrl url = url();
+		String player = playing();
+		if (url == null || player == null)
+		{
+			refused.accept("Log in first");
+			return;
+		}
+		Request request = new Request.Builder().url(url.newBuilder().addPathSegment("roll").build())
+			.post(RequestBody.create(Sender.JSON, gson.toJson(Map.of("rsn", player)))).build();
+		http.newCall(request).enqueue(new Callback()
+		{
+			@Override
+			public void onFailure(Call call, IOException e)
+			{
+				log.debug("Cabbingo: roll failed", e);
+				refused.accept("No answer from Cabbingo");
+				fetch(); // (it may have rolled)
+			}
+
+			@Override
+			public void onResponse(Call call, Response response)
+			{
+				try (response)
+				{
+					if (!response.isSuccessful())
+					{
+						JsonObject answer = gson.fromJson(response.body().charStream(), JsonObject.class);
+						refused.accept(answer != null && answer.has("error") ? answer.get("error").getAsString() : "The roll did not work");
+					}
+				}
+				catch (JsonParseException e)
+				{
+					refused.accept("The roll did not work");
+				}
+				fetch(); // (the live line may be down; refused: the team may have moved on)
 			}
 		});
 	}

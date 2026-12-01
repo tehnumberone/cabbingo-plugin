@@ -51,6 +51,7 @@ class Popups
 		final String chat; // the chatbox message that goes with it; null for none
 		final boolean flip; // a flipped side: the flipped tile sound
 		final String id; // the finished side; null for the welcome
+		String roll; // the roll its square opens (BoardOverlay.rollFrom), said only if it is still open when this shows; null for none
 
 		Popup(String title, String text, String chat, boolean flip, String id)
 		{
@@ -68,6 +69,7 @@ class Popups
 	private final ConfigManager configManager;
 	private final AudioPlayer audioPlayer;
 	private final ScheduledExecutorService executor;
+	private final BoardOverlay board;
 
 	// The finished tile sides already known (by id); null until the first answer, so a login shows no old ones.
 	private Set<String> finishedSeen;
@@ -77,14 +79,18 @@ class Popups
 	// Titles waiting for the game's popup, one at a time.
 	private final Queue<Popup> popups = new ConcurrentLinkedQueue<>();
 	private volatile boolean snakes; // the bingo is snakes and ladders: its tiles are squares
+	// the roll this player was told of this login (BoardOverlay.rollFrom); the sides that waited for a captain this login, with their titles
+	private String rollTold;
+	private final Map<String, String> waited = new HashMap<>();
 	private long soundUntil; // client thread only
 	// our popup while it is open, and since when the next one waits (0: none waits)
 	private WidgetNode popupNode;
 	private long popupWaiting;
 
 	@Inject
-	Popups(Client client, ClientThread clientThread, CabbingoConfig config, ConfigManager configManager, AudioPlayer audioPlayer, ScheduledExecutorService executor)
+	Popups(Client client, ClientThread clientThread, CabbingoConfig config, ConfigManager configManager, AudioPlayer audioPlayer, ScheduledExecutorService executor, BoardOverlay board)
 	{
+		this.board = board;
 		this.client = client;
 		this.clientThread = clientThread;
 		this.config = config;
@@ -167,9 +173,12 @@ class Popups
 
 	// A tile side, row, column or diagonal (id row:i, col:i, diag:i) the team finished since the last answer gets the game's popup, as
 	// League tasks do, and a chat message with the tile's description. While a captain still has to approve the drops
-	// that finish it, the points read "on approval". Approved later, it shows no second popup.
+	// that finish it, the points read "on approval". Approved later, it shows no second popup
+	// (but one to who may roll then: roll).
 	synchronized void finished(List<Finished> finished)
 	{
+		// (a post's answer says a side is finished before the board does; off a snake's or ladder's square the team is gone by then)
+		String rollFrom = board.climbs() ? null : board.rollFrom(false);
 		Set<String> ids = new HashSet<>();
 		// the board's last tile: "Bingo finished!" after the tile, with the team's total in chat, no row/column/diagonal popups
 		// (user, 2026-11-15)
@@ -181,6 +190,10 @@ class Popups
 		for (Finished f : finished)
 		{
 			ids.add(f.id);
+			if (f.wait)
+			{
+				waited.put(f.id, f.title);
+			}
 			if (isAll(f.id))
 			{
 				if (finishedSeen != null && !finishedSeen.contains(f.id))
@@ -198,13 +211,21 @@ class Popups
 			{
 				String kind = f.id.startsWith("row:") ? "Row" : f.id.startsWith("col:") ? "Column" : f.id.startsWith("diag:") ? "Diagonal" : snakes ? "Square" : "Tile";
 				String name = Text.escapeJagex(f.title);
+				boolean roll = !f.wait && isRoll(rollFrom, f.id);
+				if (roll)
+				{
+					rollTold = rollFrom;
+				}
 				// a square of snakes and ladders has no points (user, 2026-11-29)
 				String text = kind + " completed: <col=ffffff>" + name + "</col>"
 					+ (snakes ? (f.wait ? "<br>Needs approval" : "") : "<br>" + (f.wait ? "Points on approval: " : "Points earned: ") + "<col=ffffff>" + f.points + "</col>");
+				String what = f.description == null || f.description.isBlank() ? "" : ": " + Text.escapeJagex(f.description.replaceAll("\\s+", " ").trim());
 				String chat = "<col=ef1020>" + name + "</col> completed"
 					+ (snakes ? (f.wait ? " (once approved)" : "") : " (" + f.points + (f.points == 1 ? " point" : " points") + (f.wait ? " once approved" : "") + ")")
-					+ (f.description == null || f.description.isBlank() ? "" : ": " + Text.escapeJagex(f.description.replaceAll("\\s+", " ").trim()));
-				popups.add(new Popup(kind + " Complete!", text, chat, f.id.endsWith(":flip"), f.id));
+					+ what;
+				Popup popup = new Popup(kind + " Complete!", text, chat, f.id.endsWith(":flip"), f.id);
+				popup.roll = roll ? rollFrom : null;
+				popups.add(popup);
 				poppedAt.put(f.id, System.currentTimeMillis());
 			}
 		}
@@ -219,6 +240,54 @@ class Popups
 			configManager.setConfiguration(CabbingoConfig.GROUP, SEEN, String.join(",", ids));
 		}
 		finishedSeen = ids;
+	}
+
+	/** A new login: an open roll is said again. */
+	synchronized void login()
+	{
+		rollTold = null;
+		waited.clear();
+	}
+
+	/**
+	 * The player may roll now (BoardOverlay.rollFrom): said once a login, in the square's own popup (finished), in one of its
+	 * own when the square waited for a captain, else (Start, a square done before, a login) in chat. Every tick.
+	 */
+	synchronized void roll()
+	{
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			return;
+		}
+		String at = board.rollFrom(false), from = board.rollFrom(true);
+		if (at != null && !at.equals(rollTold))
+		{
+			rollTold = null; // the team moved on: an undo opens the roll again
+		}
+		if ((from == null || !from.equals(rollTold)) && popups.removeIf(p -> "roll".equals(p.id)))
+		{
+			rollTold = null; // a teammate rolled before the popup could show
+		}
+		if (from == null || from.equals(rollTold))
+		{
+			return;
+		}
+		rollTold = from;
+		String chat = "<col=007f00>Cabbingo: your team can roll the dice.</col>";
+		String title = waited.get(from.substring(from.indexOf(':') + 1));
+		if (title != null)
+		{
+			popups.add(new Popup("Roll the dice!", "Square approved: <col=ffffff>" + Text.escapeJagex(title) + "</col>", chat, false, "roll"));
+		}
+		else
+		{
+			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", chat, null);
+		}
+	}
+
+	private static boolean isRoll(String from, String id)
+	{
+		return from != null && from.substring(from.indexOf(':') + 1).equals(id);
 	}
 
 	// the whole bingo: every tile done, or End reached
@@ -271,7 +340,10 @@ class Popups
 		}
 		popupWaiting = 0;
 		Popup next = popups.poll();
-		log.debug("Cabbingo: popup {}", next.text);
+		// not once a teammate rolled while it waited
+		boolean roll = next.roll != null && next.roll.equals(board.rollFrom(false));
+		String text = next.text + (roll ? "<br>You can roll the dice!" : "");
+		log.debug("Cabbingo: popup {}", text);
 		int parent = !client.isResized() ? InterfaceID.Toplevel.MAINCRM
 			: client.getVarbitValue(VarbitID.RESIZABLE_STONE_ARRANGEMENT) == 1 ? InterfaceID.ToplevelPreEoc.NOTIFICATIONS
 			: InterfaceID.ToplevelOsrsStretch.NOTIFICATIONS;
@@ -280,10 +352,10 @@ class Popups
 		// a title too wide for the header goes over the text, where it wraps (user, 2026-11-29)
 		Widget head = client.getWidget(InterfaceID.NotificationDisplay.TITLE_TEXT);
 		boolean wide = head != null && head.getFont() != null && head.getFont().getTextWidth(next.title) > TITLE_WIDTH;
-		client.runScript(POPUP_SCRIPT, wide ? "Cabbingo" : next.title, wide ? "<col=ffffff>" + next.title + "</col><br>" + next.text : next.text, -1);
+		client.runScript(POPUP_SCRIPT, wide ? "Cabbingo" : next.title, wide ? "<col=ffffff>" + next.title + "</col><br>" + text : text, -1);
 		if (next.chat != null)
 		{
-			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", next.chat, null);
+			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", next.chat + (!roll ? "" : next.chat.matches(".*[.!?]") ? " You can roll the dice!" : ". You can roll the dice!"), null);
 		}
 		playSound(next.flip ? config.flipSound() : config.sound());
 		// closed again once it has played (or after 20 s at most), or the next one could not open

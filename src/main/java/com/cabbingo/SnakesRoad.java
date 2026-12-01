@@ -25,6 +25,7 @@ import net.runelite.client.ui.FontManager;
  */
 class SnakesRoad
 {
+	private static final long STEP = 240, SLIDE = 900; // ms: a walking pawn's square, and its ladder or snake
 	static final int WIDE = 100; // the road's width in its own units; a square is 11 tall and about 9 wide
 	static final double HALF = 5.5; // half a square's height
 	private static final Color INK = new Color(14, 14, 12);
@@ -225,7 +226,60 @@ class SnakesRoad
 		Cell c = cells.get(square);
 		double off = n > 1 ? (i - (n - 1) / 2.0) * Math.min(3.2, 10.0 / n) : square == 0 ? -3 : 2.4;
 		pawn(g, x + c.x * k + off * k * (n > 1 ? Math.cos(c.angle) : 1), y + c.y * k + (n > 1 ? off * k * Math.sin(c.angle) : 0) + 4.6 * k,
-			Math.max(0.6, Math.min(1.5, k * 0.24)), color);
+			pawnScale(), color);
+	}
+
+	/** How long a pawn takes over a roll's squares (walk), and over the snake or ladder there with the pauses around it. */
+	static long walkMs(int from, int landed, int to)
+	{
+		return STEP * (landed - from) + 250 + (to == landed ? 0 : SLIDE) + 150;
+	}
+
+	/** A walking pawn, ms into its roll: square by square, then along the ladder or the snake's body. */
+	void drawWalk(Graphics2D g, int x, int y, int from, int landed, int to, long ms, int color)
+	{
+		Point2D.Double p = walk(from, landed, to, ms);
+		pawn(g, x + p.x, y + p.y, pawnScale(), color);
+	}
+
+	Point2D.Double walk(int from, int landed, int to, long ms)
+	{
+		long n = ms / STEP;
+		if (n < landed - from)
+		{
+			int at = from + (int) n;
+			// a short rest on each square
+			return between(foot(at), foot(at + 1), Math.min(1, ms % STEP / 200.0));
+		}
+		double q = to == landed ? 0 : Math.max(0, Math.min(1, (ms - STEP * (landed - from) - 250) / (double) SLIDE));
+		Point2D.Double a = foot(landed), b = foot(to);
+		if (to >= landed)
+		{
+			return between(a, b, q);
+		}
+		// the snake's, by its place among them (drawJumps)
+		int seed = (int) jumps.stream().takeWhile(j -> j.from != landed).filter(j -> j.to < j.from).count();
+		double[][] body = body(cells.get(landed), cells.get(to), seed);
+		int i = (int) Math.round(q * (body[0].length - 1));
+		Point2D.Double on = new Point2D.Double(body[0][i] * k, body[1][i] * k + 8);
+		return q < 0.1 ? between(a, on, q * 10) : q > 0.9 ? between(on, b, q * 10 - 9) : on;
+	}
+
+	private static Point2D.Double between(Point2D.Double a, Point2D.Double b, double q)
+	{
+		return new Point2D.Double(a.x + (b.x - a.x) * q, a.y + (b.y - a.y) * q);
+	}
+
+	// where a lone pawn stands on a square (drawPawn)
+	private Point2D.Double foot(int square)
+	{
+		Cell c = cells.get(square);
+		return new Point2D.Double((c.x + (square == 0 ? -3 : 2.4)) * k, (c.y + 4.6) * k);
+	}
+
+	private double pawnScale()
+	{
+		return Math.max(0.6, Math.min(1.5, k * 0.24));
 	}
 
 	/** A pawn 18 px tall at scale 1, its foot's middle at x, y. */
@@ -475,19 +529,33 @@ class SnakesRoad
 		return new BasicStroke(width, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
 	}
 
-	// From the head on one square to the tail on another: a little sway, thinning to the tail, spots (snakeArt)
-	private static void drawSnake(Graphics2D g, Cell head, Cell tail, int seed)
+	// A snake's middle line from its head to its tail: the x and the y of each point
+	private static double[][] body(Cell head, Cell tail, int seed)
 	{
-		double amp = 1.6, waves = 2.5, w0 = 2.2, dx = tail.x - head.x, dy = tail.y - head.y, len = Math.max(0.01, Math.hypot(dx, dy));
+		double amp = 1.6, waves = 2.5, dx = tail.x - head.x, dy = tail.y - head.y, len = Math.max(0.01, Math.hypot(dx, dy));
 		int m = Math.max(40, (int) Math.round(len / 0.3));
-		double[] x = new double[m + 1], y = new double[m + 1], w = new double[m + 1];
+		double[][] line = new double[2][m + 1];
 		for (int u = 0; u <= m; u++)
 		{
 			double f = u / (double) m, d = len * f, env = Math.min(1, d / 2.2) * Math.min(1, (len - d) / 1.5);
 			double sway = Math.sin(f * Math.PI * 2 * waves + seed) * amp * env;
-			x[u] = head.x + dx * f - dy / len * sway;
-			y[u] = head.y + dy * f + dx / len * sway;
-			w[u] = w0 * (1 - f) + 0.45 * f;
+			line[0][u] = head.x + dx * f - dy / len * sway;
+			line[1][u] = head.y + dy * f + dx / len * sway;
+		}
+		return line;
+	}
+
+	// From the head on one square to the tail on another: a little sway, thinning to the tail, spots (snakeArt)
+	private static void drawSnake(Graphics2D g, Cell head, Cell tail, int seed)
+	{
+		double[][] line = body(head, tail, seed);
+		double[] x = line[0], y = line[1];
+		int m = x.length - 1;
+		double[] w = new double[m + 1];
+		for (int u = 0; u <= m; u++)
+		{
+			double f = u / (double) m;
+			w[u] = 2.2 * (1 - f) + 0.45 * f;
 		}
 		Path2D body = new Path2D.Double(), spots = new Path2D.Double();
 		double[] hx = new double[m + 1], hy = new double[m + 1];

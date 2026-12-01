@@ -111,6 +111,52 @@ public class BoardOverlayTest
 		}
 	}
 
+	private static BoardOverlay.Board road(int square, String moves)
+	{
+		return new Gson().fromJson("{snakes:true,square:" + square + ",squares:50,moves:[" + moves + "],rollers:['bob']}", BoardOverlay.Board.class);
+	}
+
+	// a roll plays once: not a refresh, an undo, the climb after a ladder's task, or two rolls at once
+	@Test
+	public void rollsThatPlay()
+	{
+		String one = "{roll:4,from:0,landed:4,to:25}", two = "{roll:2,from:25,landed:27,to:27}," + one;
+		assertTrue(road(0, "").rollers.contains("bob"));
+		assertEquals(25, BoardOverlay.rolled(road(0, ""), road(25, one)).to);
+		assertEquals(27, BoardOverlay.rolled(road(25, one), road(27, two)).to);
+		assertNull(BoardOverlay.rolled(null, road(25, one)));
+		assertNull(BoardOverlay.rolled(road(25, one), road(25, one)));
+		assertNull(BoardOverlay.rolled(road(25, one), road(0, "")));
+		assertNull(BoardOverlay.rolled(road(0, ""), road(27, two)));
+		BoardOverlay.Board shorter = road(0, "");
+		shorter.squares = 20;
+		assertNull("another road since", BoardOverlay.rolled(shorter, road(25, one)));
+		assertNull(BoardOverlay.rolled(road(4, "{roll:4,from:0,landed:4,to:4}"), road(25, one)));
+		assertEquals("snake back to the same square", 5, BoardOverlay.rolled(road(5, one), road(5, "{roll:2,from:5,landed:7,to:5}," + one)).to);
+	}
+
+	// the pawn's walk: from its square over each one to where it landed, then along the ladder or snake
+	@Test
+	public void pawnWalks()
+	{
+		java.util.List<SnakesRoad.Jump> jumps = java.util.Arrays.asList(new Gson().fromJson("[{from:15,to:36},{from:38,to:18}]", SnakesRoad.Jump[].class));
+		SnakesRoad r = new SnakesRoad(50, jumps, true, 480);
+		for (int[] m : new int[][]{{10, 15, 36}, {36, 38, 18}, {0, 6, 6}, {49, 51, 51}})
+		{
+			SnakesRoad.Cell from = r.cells().get(m[0]), to = r.cells().get(m[2]);
+			java.awt.geom.Point2D.Double a = r.walk(m[0], m[1], m[2], 0), b = r.walk(m[0], m[1], m[2], SnakesRoad.walkMs(m[0], m[1], m[2]));
+			assertEquals((from.y + 4.6) * r.k, a.y, 0.01);
+			assertEquals((to.x + 2.4) * r.k, b.x, 0.01);
+			assertEquals((to.y + 4.6) * r.k, b.y, 0.01);
+			for (long ms = 10; ms <= SnakesRoad.walkMs(m[0], m[1], m[2]); ms += 10)
+			{
+				java.awt.geom.Point2D.Double p = r.walk(m[0], m[1], m[2], ms);
+				assertTrue("no jump at " + ms + " ms", p.distance(a) < 14);
+				a = p;
+			}
+		}
+	}
+
 	// a kill shown on the board before the server has it: 5 minutes, or until TempleOSRS has it for a TempleOSRS tile
 	@Test
 	public void templeCountsOutliveTheFiveMinutes()

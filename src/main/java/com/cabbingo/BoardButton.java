@@ -92,6 +92,12 @@ class BoardButton extends Overlay
 		{
 			g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, hint);
 		}
+		if (board.canRoll())
+		{
+			int die = (int) Math.round(size * 0.3 + 4.6); // 13, 15 and 19 px
+			g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+			SnakesRoad.die(g, size - die + 3, -3, die, 5);
+		}
 		return new Dimension(size, size);
 	}
 

@@ -50,7 +50,7 @@ import okhttp3.Response;
 @Singleton
 class Sender
 {
-	private static final MediaType JSON = MediaType.parse("application/json");
+	static final MediaType JSON = MediaType.parse("application/json");
 	private static final MediaType JPEG = MediaType.parse("image/jpeg");
 	private static final float JPEG_QUALITY = 0.85f;
 	private static final DateTimeFormatter STAMP_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'").withZone(ZoneOffset.UTC);
