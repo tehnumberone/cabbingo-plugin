@@ -15,13 +15,12 @@ public interface CabbingoConfig extends Config
 	String GROUP = "cabbingo-bingo";
 
 	// Empty until a player pastes their team's URL, as with a webhook: nothing is sent before that,
-	// and nowhere else after it.
+	// and nowhere else after it. Not secret: a hidden field could not be checked after pasting (user, 2026-12-03).
 	@ConfigItem(
 		keyName = "url",
 		position = 0,
 		name = "Team URL",
 		description = "Your team's URL, from Drop setup on your bingo's Captains' board",
-		secret = true,
 		warning = "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers"
 	)
 	default String url()
