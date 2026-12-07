@@ -27,8 +27,10 @@ import net.runelite.api.TileItem;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.ItemSpawned;
 import net.runelite.api.events.MenuOptionClicked;
+import net.runelite.api.events.VarbitChanged;
 import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.gameval.ItemID;
+import net.runelite.api.gameval.VarPlayerID;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.PlayerLootReceived;
 import net.runelite.client.events.ServerNpcLoot;
@@ -74,6 +76,10 @@ class Kills
 	// Backpack and worn count as one (taking a worn one off is no find), and only above the most held since entering,
 	// so a sceptre dropped and picked up again is no find either. A found one has charges: the uncharged one never counts,
 	// but it is held all the same, so charging it at the mummy inside is no find.
+	// Doom of Mokhaiotl's loot is claimed between delves, so a claim is no kill. Its kill count is the delves of level 8
+	// and deeper, one a delve, as the hiscores and TempleOSRS count it (user, 2026-12-07), read from the varp RuneLite's
+	// chat commands read too.
+	private static final String DOOM = "Doom of Mokhaiotl";
 	private static final int PYRAMID_PLUNDER = 7749;
 	private static final int PLUNDER_TICKS = 10;
 	private static final Set<Integer> SCEPTRES = Set.of(ItemID.PHARAOHS_SCEPTRE_CHARGED, ItemID.PHARAOHS_SCEPTRE_CHARGED_INITIAL);
@@ -100,6 +106,7 @@ class Kills
 	private boolean petDuplicate;
 	// ticks since the player was last inside Pyramid Plunder (-1: not lately); the most sceptres held (backpack and
 	// worn) since entering it (-1: not looked at since login); the tick a sceptre was last dropped by hand
+	private int doomKc = -1; // the deep delves done, as last seen (-1: not since login)
 	private int plunderTicks = -1;
 	private int sceptres = -1;
 	private int sceptreId = ItemID.PHARAOHS_SCEPTRE_CHARGED_INITIAL;
@@ -143,6 +150,7 @@ class Kills
 		flush();
 		killRules.forgetEaten();
 		sceptres = -1;
+		doomKc = -1;
 	}
 
 	void reset()
@@ -263,7 +271,11 @@ class Kills
 			return;
 		}
 		String text = e.getMessage();
-		templeKill(Text.removeTags(text));
+		String kc = kcName(Text.removeTags(text));
+		if (!DOOM.equalsIgnoreCase(kc)) // Doom counts from its varp (onVarbitChanged), never twice
+		{
+			templeKill(kc);
+		}
 		Matcher done = RAID_DONE.matcher(Text.removeTags(text));
 		if (done.find())
 		{
@@ -298,9 +310,8 @@ class Kills
 	// 2026-11-20). Display only, nothing is sent. From the game's kill count line, one a kill (user, 2026-11-24): loot
 	// misses kills without any (Jad, Zuk, a destroyed Araxxor) and counts a Guardians of the Rift game per search.
 	// Not for a kill that broke a random event's rules, nor one a kill count goal already counts.
-	private void templeKill(String message)
+	private void templeKill(String name)
 	{
-		String name = kcName(message);
 		Wants w = team.wants();
 		if (name == null || w == null || team.playing() == null || !team.templeCounts() || !gear.ruleLines().isEmpty())
 		{
@@ -361,13 +372,9 @@ class Kills
 		Map<String, String> worn = gear.worn();
 		List<String> bag = gear.bag();
 		List<String> broke = killRules.eventsBroken(Gear.events(w), worn, bag, System.currentTimeMillis());
-		if (w.kc != null && !w.kc.isEmpty() && !category.equals("PLAYER"))
+		if (!DOOM.equalsIgnoreCase(source.trim()))
 		{
-			checkKill(rsn, source, w.kc);
-		}
-		else
-		{
-			killRules.next(worn, bag);
+			kill(rsn, source, w, category.equals("PLAYER"));
 		}
 		if (stacks.isEmpty())
 		{
@@ -405,6 +412,37 @@ class Kills
 		else
 		{
 			sendKills(kills.add(rsn, source, category, items, System.currentTimeMillis()));
+		}
+	}
+
+	/** One more deep delve: a Doom kill for kill count and TempleOSRS tiles. */
+	@Subscribe
+	public void onVarbitChanged(VarbitChanged e)
+	{
+		if (e.getVarpId() != VarPlayerID.DOM_LEVEL_HIGHSCORES)
+		{
+			return;
+		}
+		boolean more = doomKc >= 0 && e.getValue() > doomKc; // the first value after login is the count loading, no kill
+		doomKc = e.getValue();
+		String rsn = team.playing();
+		Wants w = team.wants();
+		if (more && rsn != null && w != null)
+		{
+			kill(rsn, DOOM, w, false);
+			templeKill(DOOM);
+		}
+	}
+
+	private void kill(String rsn, String source, Wants w, boolean pvp)
+	{
+		if (w.kc != null && !w.kc.isEmpty() && !pvp)
+		{
+			checkKill(rsn, source, w.kc);
+		}
+		else
+		{
+			killRules.next(gear.worn(), gear.bag());
 		}
 	}
 
